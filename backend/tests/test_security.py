@@ -28,13 +28,13 @@ def insert_item(conn, **over):
     ).one()
 
 
-def test_ロール切り替えなしではitemsを読めない(api_engine):
+def test_cannot_read_items_without_role_switch(api_engine):
     with api_engine.begin() as conn:
         with pytest.raises(ProgrammingError, match="permission denied"):
             conn.execute(text("select * from public.items"))
 
 
-def test_ロール切り替えなしではitemsに書き込めない(api_engine):
+def test_cannot_write_items_without_role_switch(api_engine):
     with api_engine.connect() as conn:
         with pytest.raises(ProgrammingError, match="permission denied"):
             conn.execute(
@@ -44,14 +44,14 @@ def test_ロール切り替えなしではitemsに書き込めない(api_engine)
             )
 
 
-def test_user_idはauth_uidが自動設定される(api_engine):
+def test_user_id_defaults_to_auth_uid(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         row = insert_item(conn)
     assert row.user_id == USER_A
 
 
-def test_他ユーザーのデータは一覧に出ない(api_engine):
+def test_other_users_items_are_not_listed(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn, title="Aの本")
@@ -63,7 +63,7 @@ def test_他ユーザーのデータは一覧に出ない(api_engine):
         assert len(conn.execute(text("select * from public.items")).all()) == 1
 
 
-def test_他ユーザーのデータは更新も削除もできない(api_engine):
+def test_cannot_update_or_delete_other_users_items(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
@@ -77,7 +77,7 @@ def test_他ユーザーのデータは更新も削除もできない(api_engine
         assert dele.rowcount == 0
 
 
-def test_他ユーザーのuser_idでは登録できない(api_engine):
+def test_cannot_insert_with_other_users_user_id(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(DBAPIError, match="row-level security"):
@@ -88,7 +88,7 @@ def test_他ユーザーのuser_idでは登録できない(api_engine):
             )
 
 
-def test_user_idを他ユーザーに書き換えられない(api_engine):
+def test_cannot_change_user_id_to_other_user(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
@@ -101,7 +101,7 @@ def test_user_idを他ユーザーに書き換えられない(api_engine):
             )
 
 
-def test_ユーザー未設定ではデータが見えない(api_engine):
+def test_no_items_visible_when_user_not_set(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn)
@@ -110,7 +110,7 @@ def test_ユーザー未設定ではデータが見えない(api_engine):
         assert conn.execute(text("select * from public.items")).all() == []
 
 
-def test_接続ロールにBYPASSRLSやスーパーユーザー権限がない(admin_engine):
+def test_api_role_has_no_bypassrls_or_superuser(admin_engine):
     with admin_engine.connect() as conn:
         row = conn.execute(
             text("select rolbypassrls, rolsuper, rolinherit from pg_roles "
@@ -119,21 +119,21 @@ def test_接続ロールにBYPASSRLSやスーパーユーザー権限がない(a
     assert (row.rolbypassrls, row.rolsuper, row.rolinherit) == (False, False, False)
 
 
-def test_anonロールはitemsにアクセスできない(admin_engine):
+def test_anon_cannot_access_items(admin_engine):
     with admin_engine.begin() as conn:
         conn.execute(text("set local role anon"))
         with pytest.raises(ProgrammingError, match="permission denied"):
             conn.execute(text("select * from public.items"))
 
 
-def test_サイトはURLなしで登録できない(api_engine):
+def test_site_requires_url(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError, match="site_requires_url"):
             insert_item(conn, type="site", url=None)
 
 
-def test_本はURLなしで登録できる(api_engine):
+def test_book_allows_missing_url(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn, type="book", url=None)
@@ -151,14 +151,14 @@ def test_本はURLなしで登録できる(api_engine):
         {"url": "https://example.com/" + "a" * 2048},
     ],
 )
-def test_不正な値はCHECK制約で拒否される(api_engine, over):
+def test_invalid_values_rejected_by_check_constraint(api_engine, over):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
             insert_item(conn, **over)
 
 
-def test_statusは決まった値のみ(api_engine):
+def test_status_only_allows_defined_values(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
@@ -168,7 +168,7 @@ def test_statusは決まった値のみ(api_engine):
             )
 
 
-def test_タグは10個まで(api_engine):
+def test_tags_limited_to_10(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
@@ -179,7 +179,7 @@ def test_タグは10個まで(api_engine):
             )
 
 
-def test_更新するとupdated_atが進む(api_engine):
+def test_update_advances_updated_at(api_engine):
     with api_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
