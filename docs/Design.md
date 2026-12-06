@@ -1,0 +1,632 @@
+# 設計書
+
+本書は [要件定義書](./Requirements-specification.md) をもとに、実装に必要な設計を定める。
+
+## 1. 技術スタック
+
+| 区分 | 採用技術 | 備考 |
+| --- | --- | --- |
+| フロントエンド言語 | TypeScript | |
+| フロントエンド | React 19 + Vite | SPA として構築 |
+| ルーティング | React Router v7 | |
+| 認証クライアント | @supabase/supabase-js | ログイン・セッション管理のみに使用（DB には直接アクセスしない） |
+| スタイル | プレーンな CSS（CSS Modules） | UI ライブラリは使わない |
+| フロントエンドテスト | Vitest + React Testing Library | |
+| バックエンド言語 | Python 3.12 | |
+| パッケージ管理 | uv | `pyproject.toml` + `uv.lock` |
+| バックエンド | FastAPI + Uvicorn | |
+| 入力チェック | Pydantic v2 | |
+| JWT 検証 | PyJWT | Supabase の公開鍵（JWKS）で検証 |
+| ORM | SQLAlchemy 2.0 | 同期 API を使う |
+| DB ドライバ | psycopg 3 | |
+| マイグレーション | Alembic | DDL・RLS・権限をすべて管理 |
+| バックエンドテスト | pytest + FastAPI TestClient | ローカルの Supabase（Docker）に対して実行 |
+| DB | Supabase (PostgreSQL) | |
+| ローカル DB | Supabase CLI（`supabase start`） | Docker が必要 |
+| Node.js | LTS 版 | |
+
+## 2. ディレクトリ構成
+
+モノレポ構成とし、フロントエンドとバックエンドを1つのリポジトリで管理する。
+
+```
+reading-app/
+├── docs/                          # 要求定義・要件定義・設計書
+├── supabase/
+│   └── config.toml                # Supabase CLI のローカル環境設定
+├── frontend/
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── wrangler.jsonc             # Cloudflare Workers のデプロイ設定（静的配信・SPA 対応）
+│   ├── .env.example
+│   ├── public/
+│   └── src/
+│       ├── main.tsx               # エントリーポイント
+│       ├── App.tsx                # ルーティング定義
+│       ├── types.ts               # Item 型・ステータス定義
+│       ├── lib/
+│       │   ├── supabase.ts        # Supabase クライアント（認証のみ）
+│       │   ├── api.ts             # バックエンド API 呼び出し
+│       │   ├── tags.ts            # タグ文字列 ⇔ 配列の変換
+│       │   └── validation.ts      # 入力チェック
+│       ├── auth/
+│       │   ├── AuthProvider.tsx   # セッション状態の管理
+│       │   └── RequireAuth.tsx    # 未ログイン時のリダイレクト
+│       ├── components/
+│       │   ├── Header.tsx         # 共通ヘッダー
+│       │   ├── ItemForm.tsx       # 登録・編集フォーム（本・サイト共通）
+│       │   ├── StatusBadge.tsx    # ステータス表示
+│       │   ├── TagList.tsx        # タグ表示
+│       │   └── ExternalLink.tsx   # 外部リンク
+│       ├── pages/
+│       │   ├── LoginPage.tsx
+│       │   ├── ItemListPage.tsx   # 一覧（本・サイト共通）
+│       │   ├── ItemDetailPage.tsx # 詳細（本・サイト共通）
+│       │   ├── ItemNewPage.tsx    # 登録（本・サイト共通）
+│       │   └── ItemEditPage.tsx   # 編集（本・サイト共通）
+│       └── styles/
+└── backend/
+    ├── pyproject.toml             # 依存関係（uv で管理）
+    ├── uv.lock
+    ├── .python-version
+    ├── .env.example
+    ├── alembic.ini
+    ├── migrations/
+    │   ├── env.py
+    │   └── versions/
+    │       └── 0001_create_items.py   # テーブル・RLS・ロール・権限
+    ├── app/
+    │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
+    │   ├── config.py              # 環境変数の読み込み
+    │   ├── auth.py                # JWT 検証（認証の依存関数）
+    │   ├── db.py                  # エンジン・セッション（RLS 用の設定を含む）
+    │   ├── models.py              # SQLAlchemy モデル
+    │   ├── schemas.py             # Pydantic モデル
+    │   ├── repository.py          # items の CRUD 処理
+    │   └── routers/
+    │       └── items.py           # /api/books, /api/sites のルーター生成
+    └── tests/
+        ├── conftest.py            # テスト用 DB・ユーザー・クライアント
+        ├── test_schemas.py        # 入力チェック
+        ├── test_auth.py           # JWT 検証
+        ├── test_items_api.py      # API の CRUD
+        └── test_security.py       # 他ユーザーのデータ・RLS・権限
+```
+
+本とサイトは項目と振る舞いがほぼ同じため、画面・API ともに共通の実装を使い、種別（`book` / `site`）を引数で切り替える。
+
+## 3. セキュリティ設計（ORM 採用にあたって）
+
+ORM を使うとバックエンドは DB に直接接続するため、何も対策しないと「DB の管理者権限で接続し、RLS を素通りする」構成になる。本設計では次の方針で、ORM を使っても RLS による多重防御を保つ。
+
+### 3.1 基本方針
+
+1. **アプリ専用の最小権限ロールで接続する。** バックエンドは管理者ロール（`postgres`）を使わず、専用ロール `reading_app_api` で接続する
+2. **リクエストごとに `authenticated` ロールへ切り替え、ユーザーIDを DB に伝える。** これにより RLS がそのまま効き、Supabase の `auth.uid()` も使える
+3. **切り替えを忘れたら何もできない（フェイルクローズ）。** `reading_app_api` 自身にはテーブルの権限を一切与えないため、設定漏れがあっても DB 操作はエラーになり、データは漏れない
+4. **マイグレーションは別の資格情報で実行する。** テーブル作成などの管理者権限は手元の作業でのみ使い、Render には置かない
+
+### 3.2 DB ロール
+
+| ロール | 用途 | 権限 | 使う場所 |
+| --- | --- | --- | --- |
+| `postgres` | マイグレーション（Alembic） | 管理者 | 手元の PC のみ |
+| `reading_app_api` | バックエンドの DB 接続 | ログインのみ。`NOINHERIT` のため、`authenticated` の権限は `SET ROLE` するまで使えない | Render（環境変数） |
+| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の select / insert / update / delete | `reading_app_api` がリクエストごとに切り替える |
+
+`reading_app_api` は `BYPASSRLS` を持たず、スーパーユーザーでもない。
+
+### 3.3 リクエストごとの DB セッション
+
+`app/db.py` の依存関数で、すべての DB 操作を1つのトランザクションにまとめ、その先頭で次の2つを実行する。
+
+```python
+# app/db.py（イメージ）
+def get_db(user: CurrentUser = Depends(get_current_user)) -> Iterator[Session]:
+    with SessionLocal() as session, session.begin():
+        # ① RLS の対象ロールに切り替え（トランザクション終了で自動的に元に戻る）
+        session.execute(text("SET LOCAL ROLE authenticated"))
+        # ② auth.uid() が返すユーザーID を設定（値はバインド変数で渡す）
+        session.execute(
+            text("SELECT set_config('request.jwt.claims', :claims, true)"),
+            {"claims": json.dumps({"sub": user.id, "role": "authenticated"})},
+        )
+        yield session
+    # 正常終了で commit、例外発生時は rollback
+```
+
+- `SET LOCAL` と `set_config(..., true)` はトランザクション内だけで有効。接続をプールに返すと設定は消えるため、**別のリクエストにユーザーIDが引き継がれることはない**
+- ユーザーIDは検証済みの JWT の `sub` だけを使い、リクエストボディなどの値は使わない
+- トランザクションの途中で `commit()` を呼ばない（呼ぶとロールが戻り、以降の操作は権限エラーになる）。レスポンス用モデルへの変換はトランザクション内で済ませる
+
+### 3.4 脅威と対策
+
+| 脅威 | 対策 |
+| --- | --- |
+| 公開キーを使い、ブラウザから DB を直接操作される | RLS により、ログインしたユーザー本人の行しか操作できない。新規登録も無効化済み |
+| バックエンドのバグで他人のデータを操作してしまう | RLS（3.3）に加え、リポジトリ層でも `user_id` で絞り込む。テストで他ユーザーのデータにアクセスできないことを確認する |
+| RLS 用の設定（ロール切り替え）を忘れる | `reading_app_api` は単独では権限ゼロのため、操作がエラーになる（フェイルクローズ）。テストでも確認する |
+| 前のリクエストのユーザーID がプール経由で残る | `SET LOCAL` / トランザクション内限定の `set_config` を使う |
+| SQL インジェクション | SQL は ORM のクエリかバインド変数付きの `text()` だけで組み立てる。文字列連結・f-string で SQL を作ることを禁止する |
+| 送られてきた値で `id` / `user_id` / `type` / 日時を書き換えられる（マスアサインメント） | 入力用 Pydantic モデルにはこれらの項目を持たせない。`extra="forbid"` で想定外の項目はエラーにする。`user_id` は JWT から、`type` はエンドポイントから設定する |
+| DB 接続情報の漏えい | 接続文字列は Render の環境変数にのみ置く。`.env` は Git 管理外。漏えい時は `reading_app_api` のパスワードを変更する（権限が最小なので影響も限定的） |
+| 通信の盗聴 | DB 接続は `sslmode=require` で暗号化する。API は HTTPS のみ |
+| エラーメッセージからの内部情報漏えい | DB エラーなど想定外の例外は 500 と定型文だけを返す。ログにトークンや接続文字列を出さない |
+| トークンの偽造・期限切れトークンの利用 | JWKS で署名・有効期限・`aud` を検証する |
+| 他ドメインからの API 呼び出し | CORS で Cloudflare Workers（フロントエンド）のオリジンだけを許可する |
+| 依存ライブラリの脆弱性 | `uv.lock` でバージョンを固定し、定期的に `uv lock --upgrade` で更新する。`pip-audit` で既知の脆弱性を確認する |
+
+## 4. データベース設計
+
+### 4.1 テーブル定義（`items`）
+
+| カラム | 型 | NULL | 既定値 | 説明 |
+| --- | --- | --- | --- | --- |
+| id | uuid | 不可 | `gen_random_uuid()` | 主キー |
+| user_id | uuid | 不可 | `auth.uid()` | 所有者（`auth.users.id` への外部キー、削除時 cascade） |
+| type | text | 不可 | | `book` / `site` |
+| title | text | 不可 | | タイトル |
+| url | text | 可 | | URL |
+| memo | text | 不可 | | 学んだことのメモ |
+| status | text | 可 | | `want_to_read` / `reading` / `done` |
+| tags | text[] | 不可 | `'{}'` | タグ（複数） |
+| created_at | timestamptz | 不可 | `now()` | 登録日時（自動設定） |
+| updated_at | timestamptz | 不可 | `now()` | 更新日時（トリガーで自動更新） |
+
+### 4.2 マイグレーション（`migrations/versions/0001_create_items.py`）
+
+マイグレーションは Alembic で手書きする。テーブルは `op.create_table` で作成し、RLS・トリガー・ロール・権限など ORM で表せない部分は `op.execute` で SQL を実行する。`autogenerate` を使う場合も、生成結果は必ず目で確認する。
+
+適用する内容（SQL で表すと次のとおり）：
+
+```sql
+-- テーブル
+create table public.items (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  type        text not null check (type in ('book', 'site')),
+  title       text not null check (char_length(title) between 1 and 200),
+  url         text check (url is null or (url ~ '^https?://' and char_length(url) <= 2048)),
+  memo        text not null check (char_length(memo) between 1 and 10000),
+  status      text check (status is null or status in ('want_to_read', 'reading', 'done')),
+  tags        text[] not null default '{}' check (cardinality(tags) <= 10),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  constraint site_requires_url check (type <> 'site' or url is not null)
+);
+
+create index items_user_type_created_idx
+  on public.items (user_id, type, created_at desc);
+
+-- updated_at の自動更新
+create function public.set_updated_at() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+create trigger items_set_updated_at
+  before update on public.items
+  for each row execute function public.set_updated_at();
+
+-- 行レベルセキュリティ
+alter table public.items enable row level security;
+
+create policy items_select_own on public.items
+  for select to authenticated using (user_id = (select auth.uid()));
+create policy items_insert_own on public.items
+  for insert to authenticated with check (user_id = (select auth.uid()));
+create policy items_update_own on public.items
+  for update to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+create policy items_delete_own on public.items
+  for delete to authenticated using (user_id = (select auth.uid()));
+
+-- 権限：authenticated にだけ CRUD を許可し、anon には何も与えない
+revoke all on public.items from anon;
+grant select, insert, update, delete on public.items to authenticated;
+
+-- アプリ専用ロール（パスワードはマイグレーションに書かず、別途手作業で設定する）
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'reading_app_api') then
+    create role reading_app_api login noinherit nobypassrls;
+  end if;
+end
+$$;
+grant authenticated to reading_app_api;
+```
+
+- `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
+- ダウングレード（`downgrade`）では上記を逆順に削除する
+
+### 4.3 SQLAlchemy モデル（`app/models.py`）
+
+- `Item` クラスで `items` テーブルの全カラムを定義する
+- `tags` は `postgresql.ARRAY(Text)`、`id` / `user_id` は `postgresql.UUID(as_uuid=True)`
+- 既定値はすべて DB 側（`server_default`）に任せ、insert 後の値は `RETURNING` で受け取る
+- `auth.users` への外部キーはマイグレーションでのみ定義し、モデルには書かない（`auth` スキーマを ORM の管理対象に含めないため）
+
+### 4.4 入力チェックの役割分担
+
+- 入力チェックは API（Pydantic）で行い、DB の CHECK 制約は最後の防御として同じ条件を持たせる
+- タグ1件ごとの文字数（30文字以内）と重複除去は API 側でのみチェックする（配列要素への CHECK 制約は書きにくいため）
+
+## 5. 認証設計
+
+### 5.1 認証の流れ
+
+```
+1. フロント: supabase.auth.signInWithPassword(email, password)
+      → Supabase Auth がアクセストークン（JWT）を発行。セッションはブラウザに保存される
+2. フロント: API 呼び出し時に Authorization: Bearer <アクセストークン> を付与
+3. バックエンド: JWKS（公開鍵）で JWT の署名・有効期限・audience を検証
+      → 検証 OK なら sub（ユーザーID）を取得
+4. バックエンド: reading_app_api で DB に接続し、トランザクション内で
+      authenticated ロールへ切り替え、ユーザーID を設定（3.3）
+      → RLS により自分の行だけが対象になる
+```
+
+### 5.2 バックエンドの JWT 検証（`app/auth.py`）
+
+- JWKS の URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`
+- 検証内容：署名（ES256 / RS256）、有効期限（`exp`）、`aud = "authenticated"`、`sub` が UUID 形式であること
+- 公開鍵は PyJWT の `PyJWKClient` でキャッシュし、リクエストごとに取得しない
+- `Authorization` ヘッダーがない、または検証に失敗した場合は 401 を返す
+- Supabase プロジェクトが旧方式（HS256 の共有シークレット）の場合は、管理画面の **JWT Keys** から非対称鍵（Signing Keys）に移行してから使う
+
+```python
+# app/auth.py（イメージ）
+@dataclass(frozen=True)
+class CurrentUser:
+    id: str
+
+def get_current_user(cred = Depends(HTTPBearer(auto_error=False))) -> CurrentUser:
+    if cred is None:
+        raise HTTPException(401, "認証が必要です")
+    try:
+        key = jwks_client.get_signing_key_from_jwt(cred.credentials)
+        payload = jwt.decode(cred.credentials, key.key,
+                             algorithms=["ES256", "RS256"], audience="authenticated")
+        user_id = str(uuid.UUID(payload["sub"]))
+    except (jwt.PyJWTError, KeyError, ValueError):
+        raise HTTPException(401, "認証情報が無効です")
+    return CurrentUser(id=user_id)
+```
+
+### 5.3 フロントエンドのセッション管理
+
+- `AuthProvider` で `supabase.auth.getSession()` と `onAuthStateChange` を使ってセッションを管理する
+- `RequireAuth` で未ログイン時に `/login` へリダイレクトする
+- トークンの自動更新は supabase-js に任せる。API 呼び出し時は毎回 `getSession()` で最新のトークンを取得する
+- API が 401 を返した場合は `signOut()` して `/login` へ遷移する
+
+## 6. バックエンド設計
+
+### 6.1 モジュール構成
+
+| ファイル | 役割 |
+| --- | --- |
+| `main.py` | FastAPI アプリ生成、CORS 設定、ルーター登録、例外ハンドラー、`/api/health` |
+| `config.py` | 環境変数を読み込む（pydantic-settings） |
+| `auth.py` | JWT 検証、`get_current_user` 依存関数 |
+| `db.py` | エンジン・セッション生成、RLS 用の設定をした `get_db` 依存関数 |
+| `models.py` | SQLAlchemy モデル |
+| `schemas.py` | リクエスト・レスポンスの Pydantic モデル |
+| `repository.py` | items の CRUD（一覧・取得・作成・更新・削除） |
+| `routers/items.py` | `create_items_router(item_type)` で本・サイトのルーターを生成 |
+
+処理の流れ：`routers` → `repository` → `models`（SQLAlchemy）。ルーターから直接 SQL を書かない。
+
+`main.py` での登録：
+
+```python
+app.include_router(create_items_router("book"), prefix="/api/books", tags=["books"])
+app.include_router(create_items_router("site"), prefix="/api/sites", tags=["sites"])
+```
+
+### 6.2 DB 接続（`app/db.py`）
+
+| 設定 | 値 | 理由 |
+| --- | --- | --- |
+| 接続先 | Supabase のプーラー（Supavisor）Session mode | Supabase の直接接続は IPv6 のみで、Render から接続できないため |
+| ユーザー | `reading_app_api.<プロジェクトID>` | プーラー経由のユーザー名の形式 |
+| SSL | `sslmode=require` | 通信の暗号化 |
+| プール | `pool_size=5`, `max_overflow=0`, `pool_pre_ping=True` | 無料枠の接続数上限に配慮し、切れた接続を自動で検知する |
+| セッション | `expire_on_commit=False` | commit 後に再読み込みしない（3.3 の制約のため） |
+
+### 6.3 リポジトリ（`app/repository.py`）
+
+| 関数 | 処理 |
+| --- | --- |
+| `list_items(db, user_id, type)` | `user_id` と `type` で絞り込み、`created_at desc` で全件取得 |
+| `get_item(db, user_id, type, id)` | 1件取得。なければ `None` |
+| `create_item(db, user_id, type, data)` | insert し、`RETURNING` で作成した行を返す |
+| `update_item(db, user_id, type, id, data)` | 全項目を置き換えて update。対象がなければ `None` |
+| `delete_item(db, user_id, type, id)` | delete。削除できたら `True` |
+
+- すべての関数で `user_id` と `type` を必ず条件に含める（RLS と合わせた二重のチェック）
+- 引数の `data` は Pydantic モデルで、許可された項目（title, url, memo, status, tags）だけを ORM に渡す
+
+### 6.4 Pydantic モデル（`app/schemas.py`）
+
+| モデル | 用途 | 項目 |
+| --- | --- | --- |
+| `ItemBase` | 共通入力 | title, memo, status, tags |
+| `BookIn` | 本の登録・更新 | ItemBase + url（任意） |
+| `SiteIn` | サイトの登録・更新 | ItemBase + url（必須） |
+| `ItemOut` | レスポンス | id, title, url, memo, status, tags, created_at, updated_at |
+
+- 入力モデルは `model_config = ConfigDict(extra="forbid")` とし、`id` / `user_id` / `type` / 日時などを送られたら 422 にする
+- `ItemOut` は `from_attributes=True` で ORM モデルから変換する。`user_id` はレスポンスに含めない
+
+入力チェック（要件定義書 4.2 に対応）：
+
+| 項目 | ルール |
+| --- | --- |
+| title | 前後の空白を除去し、1〜200文字 |
+| url | 前後の空白を除去し、`^https?://` に一致、2048文字以内。空文字は `null` として扱う |
+| memo | 1〜10,000文字（前後の空白だけの場合はエラー） |
+| status | `want_to_read` / `reading` / `done` / `null` |
+| tags | 各タグの前後空白を除去、空のタグは除外、1タグ30文字以内、重複を除去、最大10個 |
+
+`url` は `HttpUrl` 型を使わず文字列として扱う（`HttpUrl` は末尾に `/` を付けるなど、入力値を書き換えるため）。
+
+### 6.5 エンドポイントの処理
+
+`{type}` はルーター生成時に固定した値（`book` / `site`）。
+
+| API | 処理 |
+| --- | --- |
+| GET 一覧 | `list_items` を呼び、配列で返す（200） |
+| GET 詳細 | `get_item` を呼ぶ。`None` なら 404 |
+| POST | `create_item` を呼び、作成した行を返す（201） |
+| PUT | `update_item` を呼ぶ。`None` なら 404 |
+| DELETE | `delete_item` を呼ぶ。`False` なら 404、成功時 204 |
+
+- `id` は UUID 型でパスから受け取る（形式不正は FastAPI が 422 を返す）
+- 他ユーザーの行は見えないため、存在しない場合と同じく 404 になる
+
+### 6.6 CORS
+
+- `CORS_ORIGINS` 環境変数（カンマ区切り）に書いたオリジンだけを許可する。`*` は使わない
+- 許可メソッド：GET, POST, PUT, DELETE。許可ヘッダー：`Authorization`, `Content-Type`
+
+### 6.7 エラーハンドリング
+
+- 入力チェックエラーは FastAPI 標準の 422 を返す
+- 想定外の例外（DB エラーを含む）はログを出力し、500 `{ "detail": "サーバーエラーが発生しました" }` を返す（内部情報は返さない）
+- ログにはリクエストのパス・ステータス・エラー種別を出し、`Authorization` ヘッダーや接続文字列は出さない
+
+## 7. フロントエンド設計
+
+### 7.1 ルーティング
+
+| パス | コンポーネント | 認証 |
+| --- | --- | --- |
+| `/login` | `LoginPage` | 不要（ログイン済みなら `/books` へ） |
+| `/` | `/books` へリダイレクト | 必要 |
+| `/books` | `ItemListPage type="book"` | 必要 |
+| `/books/new` | `ItemNewPage type="book"` | 必要 |
+| `/books/:id` | `ItemDetailPage type="book"` | 必要 |
+| `/books/:id/edit` | `ItemEditPage type="book"` | 必要 |
+| `/sites` 〜 `/sites/:id/edit` | 上記と同じコンポーネントに `type="site"` | 必要 |
+| 上記以外 | 「ページが見つかりません」表示 | — |
+
+### 7.2 API クライアント（`lib/api.ts`）
+
+- `VITE_API_BASE_URL` をベース URL とする
+- 呼び出しのたびに `getSession()` でトークンを取得し、`Authorization` ヘッダーを付ける
+- 提供する関数：`listItems(type)`, `getItem(type, id)`, `createItem(type, input)`, `updateItem(type, id, input)`, `deleteItem(type, id)`
+- `type` から `/api/books` または `/api/sites` のパスを組み立てる
+- エラー時は HTTP ステータスと `detail` を持つ `ApiError` を投げる
+
+データ取得はページごとに `useEffect` + `useState` で行い、状態管理ライブラリは使わない。
+
+### 7.3 画面ごとの設計
+
+| 画面 | 主な表示・操作 |
+| --- | --- |
+| ログイン | メールアドレス、パスワード、ログインボタン。送信中はボタンを無効化 |
+| 一覧 | 表形式（タイトル／URL／ステータス／タグ／登録日）。右上に「新規登録」ボタン。タイトルをクリックすると詳細へ |
+| 詳細 | 全項目を表示。メモは改行を保持して表示（`white-space: pre-wrap`）。「編集」「削除」ボタン |
+| 登録・編集 | `ItemForm` を使う。編集時は既存値を初期表示。「保存」「キャンセル」ボタン |
+
+`ItemForm` の仕様：
+
+- 入力項目：タイトル、URL、メモ（テキストエリア）、ステータス（セレクト）、タグ（テキスト）
+- URL のラベルは、本なら「URL（任意）」、サイトなら「URL」とする
+- タグは「,」または「、」区切りで入力し、送信時に配列へ変換する（`lib/tags.ts`）。編集時は配列を「, 」で連結して表示する
+- 送信前に要件定義書 4.2 と同じチェックを行い（`lib/validation.ts`）、項目ごとにエラーを表示する。API から 422 が返った場合はフォーム上部にエラーを表示する
+- 送信中は保存ボタンを無効化し、二重送信を防ぐ
+
+### 7.4 表示ルール
+
+- 登録日は `YYYY/MM/DD` 形式（ブラウザのローカル時刻）で表示する
+- ステータス未設定の場合は「—」を表示する
+- 外部リンクは `ExternalLink` コンポーネントで `target="_blank" rel="noopener noreferrer"` を付ける
+- ユーザーが入力した文字列は React の通常の描画（自動エスケープ）で表示し、`dangerouslySetInnerHTML` は使わない
+- URL は `http://` / `https://` で始まる場合だけリンクにする（`javascript:` などを防ぐ）
+
+### 7.5 読み込み中の表示
+
+- データ取得中は「読み込み中…」を表示する
+- Render の初回起動待ちに配慮し、5秒以上応答がない場合は「サーバーを起動しています。少々お待ちください（最大1分程度）」と表示する
+- 取得に失敗した場合はエラーメッセージと「再読み込み」ボタンを表示する
+
+## 8. 環境変数
+
+### 8.1 フロントエンド（`frontend/.env`）
+
+| 変数 | 内容 | 例 |
+| --- | --- | --- |
+| `VITE_SUPABASE_URL` | Supabase プロジェクト URL | `https://xxxx.supabase.co` |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | publishable key（旧 anon key） | `sb_publishable_...` |
+| `VITE_API_BASE_URL` | バックエンドの URL | `http://localhost:8000` |
+
+フロントの環境変数はビルド後のコードに含まれ、誰でも見られる。公開してよい値だけを置く。
+
+### 8.2 バックエンド（`backend/.env`）
+
+| 変数 | 内容 | 置き場所 |
+| --- | --- | --- |
+| `DATABASE_URL` | `reading_app_api` での接続文字列（`postgresql+psycopg://...?sslmode=require`） | ローカル・Render |
+| `SUPABASE_URL` | Supabase プロジェクト URL（JWKS の取得に使う） | ローカル・Render |
+| `CORS_ORIGINS` | 許可するオリジン（カンマ区切り） | ローカル・Render |
+| `MIGRATION_DATABASE_URL` | `postgres` ロールでの接続文字列（Alembic 用） | **ローカルのみ**（Render には置かない） |
+| `TEST_DATABASE_URL` | ローカル Supabase の接続文字列（テスト用） | ローカルのみ |
+
+- `.env` は `.gitignore` に入れ、リポジトリには `.env.example` のみを置く
+- service role key は使わないため、どこにも設定しない（パスワード変更時など、手元の作業でのみ使う）
+
+## 9. 開発環境
+
+### 9.1 事前準備
+
+- Docker Desktop
+- uv
+- Node.js（LTS）
+- Supabase CLI
+
+### 9.2 起動方法
+
+| 対象 | コマンド | URL |
+| --- | --- | --- |
+| ローカル DB | `supabase start` | Postgres: `localhost:54322`、管理画面: http://localhost:54323 |
+| マイグレーション | `cd backend && uv run alembic upgrade head` | — |
+| バックエンド | `cd backend && uv sync && uv run uvicorn app.main:app --reload` | http://localhost:8000（API ドキュメント：`/docs`） |
+| フロントエンド | `cd frontend && npm install && npm run dev` | http://localhost:5173 |
+| バックエンドテスト | `cd backend && uv run pytest` | — |
+| フロントエンドテスト | `cd frontend && npm test` | — |
+
+- 開発中はローカルの Supabase を使い、本番の Supabase には接続しない
+- ローカルの `reading_app_api` のパスワードは、マイグレーション後に `alter role reading_app_api password '...'` で設定する
+
+## 10. テスト設計（テスト駆動開発）
+
+### 10.1 進め方
+
+1機能ずつ、次のサイクルで実装する。
+
+1. **Red**：これから作る振る舞いのテストを書き、失敗することを確認する
+2. **Green**：テストが通る最小限の実装をする
+3. **Refactor**：テストが通ったまま、コードを整理する
+
+テストは「要件定義書の項目」と対応づけて書き、テスト名から仕様が読めるようにする（例：`test_サイトはURLなしで登録できない`）。
+
+### 10.2 バックエンド
+
+| 種類 | 対象 | 方法 |
+| --- | --- | --- |
+| 単体 | `schemas.py`（入力チェック） | Pydantic モデルに直接値を渡す。境界値（0 / 1 / 200 / 201 文字など）を網羅する |
+| 単体 | `auth.py`（JWT 検証） | テスト用の鍵ペアでトークンを作り、JWKS クライアントを差し替える。正常・期限切れ・署名不正・aud 不正・ヘッダーなしを確認する |
+| API | `routers` + `repository` | TestClient で CRUD を呼ぶ。`get_current_user` だけを差し替え、DB はローカル Supabase の本物を使う |
+| セキュリティ | RLS・権限 | 下表のとおり |
+
+セキュリティテスト（`test_security.py`）で確認すること：
+
+- ユーザー A で作ったデータは、ユーザー B の一覧・詳細・更新・削除の対象にならない（404 になる）
+- 本の ID を `/api/sites/{id}` で指定しても取得できない
+- `reading_app_api` で `SET ROLE` せずに `items` を読むと権限エラーになる（フェイルクローズ）
+- `set_config` でユーザー B を設定した状態では、ユーザー A の行が見えない（RLS が効いている）
+- リクエストボディに `user_id` / `id` / `type` を含めると 422 になる
+
+テスト用 DB の扱い：
+
+- `conftest.py` でテスト開始時にマイグレーションを適用し、テスト用ユーザー A・B を `auth.users` に作成する
+- 各テストの後に `items` を空にし、テスト同士が影響しないようにする
+
+### 10.3 フロントエンド
+
+| 種類 | 対象 | 方法 |
+| --- | --- | --- |
+| 単体（TDD） | `lib/tags.ts`、`lib/validation.ts` | Vitest で入出力を確認する |
+| コンポーネント（TDD） | `ItemForm` | React Testing Library で入力・エラー表示・送信内容を確認する |
+| 手動 | 各画面 | 全画面の CRUD、ログイン・ログアウト、未ログイン時のリダイレクト |
+
+### 10.4 結合確認（デプロイ後・手動）
+
+- 本番環境で CRUD が一通り動くこと
+- 外部リンクが新しいタブで開くこと
+- 未ログインで API を直接呼ぶと 401 になること
+
+## 11. デプロイ設計
+
+### 11.1 フロントエンド（Cloudflare Workers）
+
+Workers の静的アセット配信（Static Assets）を使う。Worker のコードは書かず、ビルド済みのファイルを配信するだけにする（静的アセットへのリクエストは無料）。
+
+| 設定 | 値 |
+| --- | --- |
+| 連携 | Workers Builds で GitHub リポジトリと連携（main ブランチへの push で自動デプロイ） |
+| region | Tokyo |
+| ルートディレクトリ | `frontend` |
+| ビルドコマンド | `npm run build` |
+| デプロイコマンド | `npx wrangler deploy` |
+| 出力ディレクトリ | `dist`（`wrangler.jsonc` の `assets.directory` で指定） |
+| 環境変数 | 8.1 の3つを Workers Builds の**ビルド変数**に設定する（`VITE_API_BASE_URL` は Render の URL） |
+| SPA 対応 | `wrangler.jsonc` の `not_found_handling` を `single-page-application` にし、直接 URL アクセス時も `index.html` を返す |
+| URL | `https://reading-app.<アカウントのサブドメイン>.workers.dev` |
+
+`frontend/wrangler.jsonc`：
+
+```jsonc
+{
+  "name": "reading-app",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
+```
+
+- `VITE_*` の値はビルド時にコードへ埋め込まれる。Worker の実行時の変数（Variables and Secrets）に設定してもフロントには反映されないため、必ずビルド変数に設定する
+- `wrangler` は `devDependencies` に追加し、バージョンを `package-lock.json` で固定する
+
+### 11.2 バックエンド（Render）
+
+| 設定 | 値 |
+| --- | --- |
+| サービス種別 | Web Service（無料プラン） |
+| 連携 | GitHub リポジトリ連携（main ブランチへの push で自動デプロイ） |
+| region | Singapore |
+| ルートディレクトリ | `backend` |
+| ビルドコマンド | `pip install uv && uv sync --frozen --no-dev` |
+| 起動コマンド | `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
+| ヘルスチェック | `/api/health` |
+| 環境変数 | `DATABASE_URL`, `SUPABASE_URL`, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12` |
+
+マイグレーションは Render では実行しない。手元の PC から `MIGRATION_DATABASE_URL` を本番に向けて `uv run alembic upgrade head` を実行する。
+
+### 11.3 Supabase（本番）
+
+| 作業 | 内容 |
+| --- | --- |
+| region | Tokyo |
+| マイグレーション | 手元から `uv run alembic upgrade head`（本番の `postgres` 接続文字列を使用） |
+| アプリ用ロールのパスワード | SQL Editor で `alter role reading_app_api password '<十分に長いランダム文字列>'` を実行 |
+| ユーザー作成 | Authentication → Users → Add user（Auto Confirm User にチェック） |
+| サインアップ無効化 | Authentication → Sign In / Providers → Allow new users to sign up をオフ |
+| JWT 署名鍵 | JWT Keys で非対称鍵（Signing Keys）が有効になっていることを確認 |
+| 接続文字列 | Connect → Session pooler の接続文字列を取得し、ユーザー名を `reading_app_api.<プロジェクトID>` に変えて `DATABASE_URL` にする |
+
+## 12. 実装順序
+
+各ステップはテスト駆動開発（10.1）で進める。
+
+1. 環境構築：Supabase CLI・uv・Vite の初期化、`supabase start`
+2. DB：マイグレーション作成 → セキュリティテスト（RLS・権限）を先に書いて通す
+3. バックエンド：入力チェック → JWT 検証 → リポジトリ → API（一覧 → 詳細 → 登録 → 更新 → 削除）
+4. フロントエンド：`lib`（タグ変換・入力チェック）→ 認証（ログイン・ログアウト）→ 一覧 → 詳細 → 登録・編集 → 削除
+5. デプロイ：本番 Supabase の設定 → Render → Cloudflare Workers → CORS 設定の更新 → 本番での動作確認
+
+## 13. 実装時に確認する事項
+
+| 事項 | 確認方法 | 想定どおりでない場合 |
+| --- | --- | --- |
+| Supabase の `postgres` ロールで `grant authenticated to reading_app_api` が実行できるか | ローカルと本番でマイグレーションを適用して確認 | Supabase のドキュメントに従い、権限付与の方法を調整する |
+| プーラー（Session mode）経由で `reading_app_api` で接続できるか | 本番の接続文字列で接続テスト | ロール名の形式・プーラー設定を見直す |
