@@ -1,0 +1,190 @@
+# 認証・権限の現状
+
+本書は、リポジトリの**現時点（`feature/backend-db` ブランチ）の実装**をもとに、認証（ログイン）と権限（誰が何にアクセスできるか）の仕組みをまとめたものである。設計の全体像は [設計書](./Design.md) の 3 章・5 章を参照。
+
+> 凡例：✅ 実装済み ／ 🚧 未実装（設計書で方針のみ決定）
+
+## 1. 全体像
+
+```
+[ブラウザ]
+  │ ① supabase.auth.signInWithPassword(email, password)
+  ▼
+[Supabase Auth] ── アクセストークン（JWT）を発行。セッションはブラウザに保存
+  │
+  │ ② Authorization: Bearer <JWT> を付けて API 呼び出し
+  ▼
+[FastAPI バックエンド]
+  │ ③ JWKS（公開鍵）で JWT を検証し、sub（ユーザーID）を取り出す 🚧
+  │ ④ reading_app_api ロールで DB 接続 → トランザクション内で
+  │    SET LOCAL ROLE authenticated ＋ request.jwt.claims を設定 🚧
+  ▼
+[Supabase PostgreSQL]
+  ⑤ RLS により auth.uid() = user_id の行だけを操作可能 ✅
+```
+
+| 層 | 役割 | 状態 |
+| --- | --- | --- |
+| フロントエンド | ログイン・セッション管理、未ログイン時のリダイレクト、トークン付与 | ✅ |
+| バックエンド（認証） | JWT 検証（`app/auth.py`） | 🚧 |
+| バックエンド（DB セッション） | ロール切り替え・ユーザーID 設定（`app/db.py`） | 🚧 |
+| バックエンド（CORS） | 許可オリジンの制限 | ✅ |
+| DB | テーブル権限・RLS・アプリ専用ロール | ✅（マイグレーション＋テスト） |
+
+## 2. フロントエンドの認証
+
+### 2.1 Supabase クライアント（`frontend/src/lib/supabase.ts`）✅
+
+- `@supabase/supabase-js` の `createClient` を `VITE_SUPABASE_URL` と `VITE_SUPABASE_PUBLISHABLE_KEY` で生成
+- **用途は認証（ログイン・セッション管理）のみ**。DB への直接アクセスはしない
+- publishable key（旧 anon key）はビルド成果物に含まれ誰でも見られる前提。DB 側で `anon` に権限を与えていないため、このキーだけでは `items` にアクセスできない
+
+### 2.2 ログイン（`frontend/src/pages/LoginPage.tsx`）✅
+
+- メールアドレス＋パスワードで `supabase.auth.signInWithPassword` を呼ぶ
+- 失敗時は原因を区別せず「メールアドレスまたはパスワードが正しくありません」と表示（アカウントの有無を推測させない）
+- 成功時、またはログイン済みで `/login` を開いた場合は `/books` へ遷移
+- 新規登録（サインアップ）画面・パスワードリセット画面はない
+
+### 2.3 セッション管理（`frontend/src/auth/AuthProvider.tsx`）✅
+
+- 起動時に `supabase.auth.getSession()` でセッションを取得し、`onAuthStateChange` で変化を購読
+- `useAuth()` で `{ session, loading }` を参照できる
+- トークンの自動更新は supabase-js に任せている
+
+### 2.4 ルート保護（`frontend/src/auth/RequireAuth.tsx`, `App.tsx`）✅
+
+| パス | 保護 |
+| --- | --- |
+| `/login` | なし |
+| `/`（→ `/books` へリダイレクト） | 要ログイン |
+| `/books`, `/books/new`, `/books/:id`, `/books/:id/edit` | 要ログイン |
+| `/sites`, `/sites/new`, `/sites/:id`, `/sites/:id/edit` | 要ログイン |
+| `*`（404） | なし |
+
+- 読み込み中は「読み込み中…」、未ログインなら `/login` へ `replace` でリダイレクト
+- **画面の保護は UX のためであり、セキュリティ上の防御はバックエンドと DB で行う**
+
+### 2.5 API 呼び出し（`frontend/src/lib/api.ts`）✅
+
+- リクエストごとに `getSession()` で最新のアクセストークンを取得し、`Authorization: Bearer <token>` を付与
+- API が **401** を返したら `supabase.auth.signOut()` を呼ぶ（`onAuthStateChange` によりセッションが消え、`RequireAuth` が `/login` へ遷移させる）
+
+### 2.6 ログアウト（`frontend/src/components/Header.tsx`）✅
+
+- ヘッダーの「ログアウト」ボタンで `signOut()` → `/login` へ遷移
+- ナビゲーションとログアウトボタンはログイン中のみ表示
+
+## 3. バックエンドの認証
+
+### 3.1 JWT 検証（`backend/app/auth.py`）🚧 未実装
+
+設計書 5.2 の方針：
+
+- JWKS URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`（`PyJWKClient` でキャッシュ）
+- 検証項目：署名（ES256 / RS256）、`exp`、`aud = "authenticated"`、`sub` が UUID 形式
+- ヘッダーなし → 401「認証が必要です」、検証失敗 → 401「認証情報が無効です」
+- 依存関数 `get_current_user` が `CurrentUser(id)` を返す
+- Supabase プロジェクトは非対称鍵（Signing Keys）を有効にしておく必要がある（HS256 共有シークレットは使わない）
+
+現状、`backend/app/` には `config.py`・`main.py`・`routers/`（空）のみがあり、公開エンドポイントは認証不要の `GET /api/health` だけ。
+
+### 3.2 リクエストごとの DB セッション（`backend/app/db.py`）🚧 未実装
+
+設計書 3.3 の方針：1 リクエスト＝1 トランザクションとし、先頭で次を実行する。
+
+```sql
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claims', '{"sub": "<検証済み JWT の sub>", "role": "authenticated"}', true);
+```
+
+- どちらもトランザクション内限定なので、接続プール経由で別リクエストにユーザーID が残らない
+- ユーザーID は検証済み JWT の `sub` だけを使う（リクエストボディの値は使わない）
+- トランザクション途中で `commit()` しない（ロールが戻り、以降は権限エラーになる）
+
+### 3.3 CORS（`backend/app/main.py`）✅
+
+- 許可オリジン：環境変数 `CORS_ORIGINS`（カンマ区切り、既定 `http://localhost:5173`）。`*` は使わない
+- 許可メソッド：`GET`, `POST`, `PUT`, `DELETE`
+- 許可ヘッダー：`Authorization`, `Content-Type`
+
+## 4. DB の権限（`backend/migrations/versions/0001_create_items.py`）✅
+
+### 4.1 ロール
+
+| ロール | 用途 | 権限・属性 | 使う場所 |
+| --- | --- | --- | --- |
+| `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
+| `reading_app_api` | バックエンドの DB 接続 | `LOGIN NOINHERIT NOBYPASSRLS`。テーブル権限なし。`authenticated` のメンバー | ローカル・Render（`DATABASE_URL`） |
+| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | `reading_app_api` が `SET ROLE` で切り替える |
+| `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | 使わない |
+
+- `reading_app_api` は `NOINHERIT` のため、`SET ROLE authenticated` するまで `authenticated` の権限を使えない → **ロール切り替えを忘れると何もできない（フェイルクローズ）**
+- `reading_app_api` のパスワードはマイグレーションに書かず、手作業で `ALTER ROLE ... PASSWORD` する
+- `downgrade` では `authenticated` の付与を取り消すが、ロール自体は削除しない
+
+### 4.2 行レベルセキュリティ（RLS）
+
+`public.items` で RLS を有効化し、`authenticated` に次のポリシーを設定：
+
+| ポリシー | 操作 | 条件 |
+| --- | --- | --- |
+| `items_select_own` | SELECT | `user_id = (select auth.uid())` |
+| `items_insert_own` | INSERT | WITH CHECK `user_id = (select auth.uid())` |
+| `items_update_own` | UPDATE | USING / WITH CHECK とも `user_id = (select auth.uid())` |
+| `items_delete_own` | DELETE | `user_id = (select auth.uid())` |
+
+- `user_id` の既定値は `auth.uid()`。`auth.users(id)` への外部キー（ユーザー削除時は CASCADE）
+- `auth.uid()` は `request.jwt.claims` の `sub` を返す。未設定なら `NULL` となり、どの行にも一致しない
+
+### 4.3 テストで確認済みの事項（`backend/tests/test_security.py`）
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_cannot_read_items_without_role_switch` / `test_cannot_write_items_without_role_switch` | `reading_app_api` のままでは読み書きとも permission denied |
+| `test_user_id_defaults_to_auth_uid` | `user_id` 省略時はログインユーザーの ID になる |
+| `test_other_users_items_are_not_listed` | 他ユーザーの行は見えない |
+| `test_cannot_update_or_delete_other_users_items` | 他ユーザーの行は更新・削除できない（影響行数 0） |
+| `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した INSERT は RLS 違反 |
+| `test_cannot_change_user_id_to_other_user` | `user_id` を他人に書き換える UPDATE は RLS 違反 |
+| `test_no_items_visible_when_user_not_set` | ロール切り替えのみでユーザーID 未設定なら何も見えない |
+| `test_api_role_has_no_bypassrls_or_superuser` | `reading_app_api` は BYPASSRLS・SUPERUSER・INHERIT いずれも false |
+| `test_anon_cannot_access_items` | `anon` は permission denied |
+
+## 5. Supabase Auth の設定
+
+### 5.1 ローカル（`supabase/config.toml`）
+
+| 項目 | 値 | 備考 |
+| --- | --- | --- |
+| `jwt_expiry` | 3600 | アクセストークンの有効期限 1 時間 |
+| `enable_refresh_token_rotation` | true | リフレッシュトークンのローテーション |
+| `enable_signup` | **true** | 本番では無効化する（下記） |
+| `enable_anonymous_sign_ins` | false | |
+| `minimum_password_length` | 6 | |
+| `auth.email.enable_confirmations` | false | メール確認なしでログイン可 |
+| MFA・外部プロバイダー | 未使用 | |
+
+### 5.2 本番（設計書 11.3 の手順）
+
+- ユーザーは管理画面（Authentication → Users → Add user、Auto Confirm User にチェック）で手動作成する
+- 「Allow new users to sign up」をオフにし、サインアップを無効化する
+- JWT Keys で非対称鍵（Signing Keys）が有効であることを確認する
+
+## 6. 認証関連の環境変数
+
+| 変数 | 場所 | 内容 | 秘匿 |
+| --- | --- | --- | --- |
+| `VITE_SUPABASE_URL` | フロント | Supabase プロジェクト URL | 公開可 |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | フロント | publishable key | 公開可 |
+| `SUPABASE_URL` | バックエンド | JWKS 取得元 | 公開可 |
+| `DATABASE_URL` | バックエンド | `reading_app_api` の接続文字列（本番は `sslmode=require`） | **秘匿** |
+| `CORS_ORIGINS` | バックエンド | 許可オリジン | 公開可 |
+| `MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` | ローカルのみ | `postgres` の接続文字列 | **秘匿**（Render に置かない） |
+
+## 7. 未対応・注意点
+
+- **バックエンドの JWT 検証（`app/auth.py`）と RLS 用 DB セッション（`app/db.py`）が未実装**。items API（`/api/books`, `/api/sites`）もまだないため、現時点でフロントから API を呼んでも動作しない
+- 上記に対応するテスト（`test_auth.py`, `test_items_api.py`）も未作成
+- ローカルの `supabase/config.toml` は `enable_signup = true` のまま。本番では管理画面で必ず無効化すること
+- 権限モデルは「ログインユーザー本人の行のみ」の 1 種類で、管理者ロールや共有機能はない
