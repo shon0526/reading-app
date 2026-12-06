@@ -562,6 +562,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 | 設定 | 値 |
 | --- | --- |
 | 連携 | Workers Builds で GitHub リポジトリと連携（main ブランチへの push で自動デプロイ） |
+| region | Tokyo |
 | ルートディレクトリ | `frontend` |
 | ビルドコマンド | `npm run build` |
 | デプロイコマンド | `npx wrangler deploy` |
@@ -592,6 +593,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 | --- | --- |
 | サービス種別 | Web Service（無料プラン） |
 | 連携 | GitHub リポジトリ連携（main ブランチへの push で自動デプロイ） |
+| region | Singapore |
 | ルートディレクトリ | `backend` |
 | ビルドコマンド | `pip install uv && uv sync --frozen --no-dev` |
 | 起動コマンド | `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
@@ -604,6 +606,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 
 | 作業 | 内容 |
 | --- | --- |
+| region | Tokyo |
 | マイグレーション | 手元から `uv run alembic upgrade head`（本番の `postgres` 接続文字列を使用） |
 | アプリ用ロールのパスワード | SQL Editor で `alter role reading_app_api password '<十分に長いランダム文字列>'` を実行 |
 | ユーザー作成 | Authentication → Users → Add user（Auto Confirm User にチェック） |
