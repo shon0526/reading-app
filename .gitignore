@@ -9,3 +9,4 @@ dist/
 .DS_Store
 skills-lock.json
 .wrangler/
+.claude/worktrees/
