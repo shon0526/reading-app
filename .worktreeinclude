@@ -1,0 +1,3 @@
+# worktree作成時に、gitignore済みのこれらのファイルを新しいworktreeへコピーする
+# node_modulesはコピーせず、.githooks/post-checkoutのnpm installに任せる
+.env
