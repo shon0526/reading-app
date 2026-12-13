@@ -70,7 +70,10 @@ reading-app/
     ├── pyproject.toml             # 依存関係（uv で管理）
     ├── uv.lock
     ├── .python-version
-    ├── .env.example
+    ├── .env.example               # 開発用
+    ├── .env.production.example    # 本番用
+    ├── scripts/
+    │   └── check_db.py            # DB 接続確認
     ├── alembic.ini
     ├── migrations/
     │   ├── env.py
@@ -469,7 +472,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 
 フロントの環境変数はビルド後のコードに含まれ、誰でも見られる。公開してよい値だけを置く。
 
-### 8.2 バックエンド（`backend/.env`）
+### 8.2 バックエンド（開発は `backend/.env`、本番は `backend/.env.production`）
 
 | 変数 | 内容 | 置き場所 |
 | --- | --- | --- |
@@ -479,7 +482,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | `MIGRATION_DATABASE_URL` | `postgres` ロールでの接続文字列（Alembic 用） | **ローカルのみ**（Render には置かない） |
 | `TEST_DATABASE_URL` | ローカル Supabase の接続文字列（テスト用） | ローカルのみ |
 
-- `.env` は `.gitignore` に入れ、リポジトリには `.env.example` のみを置く
+- `.env` と `.env.production` は `.gitignore` に入れ、リポジトリには `.env.example` と `.env.production.example` のみを置く
 - service role key は使わないため、どこにも設定しない（パスワード変更時など、手元の作業でのみ使う）
 
 ## 9. 開発環境
@@ -502,7 +505,9 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | バックエンドテスト | `cd backend && uv run pytest` | — |
 | フロントエンドテスト | `cd frontend && npm test` | — |
 
-- 開発中はローカルの Supabase を使い、本番の Supabase には接続しない
+- 開発中はローカルの Supabase を使う。本番の Supabase に接続するのは、マイグレーションと接続確認のときだけ
+- 接続確認は `cd backend && uv run python scripts/check_db.py`（開発）、`uv run python scripts/check_db.py .env.production`（本番）
+- `.env.production` は `.worktreeinclude` の対象外なので、worktree には引き継がれない
 - ローカルの `reading_app_api` のパスワードは、マイグレーション後に `alter role reading_app_api password '...'` で設定する
 
 ## 10. テスト設計（テスト駆動開発）
@@ -600,14 +605,14 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 | ヘルスチェック | `/api/health` |
 | 環境変数 | `DATABASE_URL`, `SUPABASE_URL`, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12` |
 
-マイグレーションは Render では実行しない。手元の PC から `MIGRATION_DATABASE_URL` を本番に向けて `uv run alembic upgrade head` を実行する。
+マイグレーションは Render では実行しない。手元の PC から `uv run --env-file .env.production alembic upgrade head` を実行する。
 
 ### 11.3 Supabase（本番）
 
 | 作業 | 内容 |
 | --- | --- |
 | region | Tokyo |
-| マイグレーション | 手元から `uv run alembic upgrade head`（本番の `postgres` 接続文字列を使用） |
+| マイグレーション | 手元から `uv run --env-file .env.production alembic upgrade head` |
 | アプリ用ロールのパスワード | SQL Editor で `alter role reading_app_api password '<十分に長いランダム文字列>'` を実行 |
 | ユーザー作成 | Authentication → Users → Add user（Auto Confirm User にチェック） |
 | サインアップ無効化 | Authentication → Sign In / Providers → Allow new users to sign up をオフ |
