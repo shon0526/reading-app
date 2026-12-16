@@ -158,7 +158,7 @@ def get_db(user: CurrentUser = Depends(get_current_user)) -> Iterator[Session]:
 | エラーメッセージからの内部情報漏えい | DB エラーなど想定外の例外は 500 と定型文だけを返す。ログにトークンや接続文字列を出さない |
 | トークンの偽造・期限切れトークンの利用 | JWKS で署名・有効期限・`aud` を検証する |
 | 他ドメインからの API 呼び出し | CORS で Cloudflare Workers（フロントエンド）のオリジンだけを許可する |
-| 依存ライブラリの脆弱性 | `uv.lock` でバージョンを固定し、定期的に `uv lock --upgrade` で更新する。`pip-audit` で既知の脆弱性を確認する |
+| 依存ライブラリの脆弱性 | `uv.lock` でバージョンを固定し、Dependabot（`.github/dependabot.yml`）の PR で更新し、手元で動作確認してからマージする。`pip-audit` で既知の脆弱性を確認する |
 
 ## 4. データベース設計
 
