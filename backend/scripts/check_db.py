@@ -1,11 +1,3 @@
-"""指定した env ファイルの DB に接続できるかを確認する。
-
-使い方:
-    uv run python scripts/check_db.py                  # 開発（.env）
-    uv run python scripts/check_db.py .env.production  # 本番
-
-別の環境の値が混ざらないよう、指定したファイルだけを読む（環境変数は見ない）。
-"""
 import sys
 from pathlib import Path
 
@@ -24,7 +16,6 @@ def check(key: str, raw_url: str) -> bool:
         with engine.begin() as conn:
             user = conn.execute(text("select current_user")).scalar_one()
             if key == "DATABASE_URL":
-                # アプリと同じく、authenticated に切り替えられることまで確認する
                 conn.execute(text("set local role authenticated"))
         engine.dispose()
     except Exception as e:
