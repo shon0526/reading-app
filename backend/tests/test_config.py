@@ -25,6 +25,5 @@ def test_settings_load_from_env_without_env_file(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("key", ["sb_secret_abc", "eyJhbGciOiJIUzI1NiJ9.e30.x"])
 def test_rejects_keys_other_than_publishable(key):
-    """RLS を回避できる secret key などを、publishable key として受け付けないこと。"""
     with pytest.raises(ValidationError, match="sb_publishable_"):
         Settings(_env_file=None, supabase_publishable_key=key)

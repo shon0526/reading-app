@@ -1,4 +1,3 @@
-"""Supabase の Data API に project URL と publishable key で接続したときの振る舞い。"""
 import uuid
 from urllib.parse import urlparse
 
@@ -23,7 +22,6 @@ def supabase_url():
 
 @pytest.fixture(scope="session")
 def sign_up(admin_engine, supabase_url):
-    """テスト用ユーザーを作ってアクセストークンを返す。終了時にユーザーを削除する。"""
     created = []
 
     def _sign_up() -> tuple[str, str]:
@@ -62,7 +60,6 @@ def create_item(token, **over):
 
 
 def test_user_can_create_and_list_own_items(user_a):
-    """ログインユーザーとして登録した item が、自分の user_id で保存され一覧に出ること。"""
     user_id, token = user_a
     item = create_item(token)
     assert item["user_id"] == user_id
@@ -71,7 +68,6 @@ def test_user_can_create_and_list_own_items(user_a):
 
 
 def test_other_users_items_are_invisible_and_untouchable(user_a, user_b):
-    """他のユーザーの item は一覧に出ず、更新・削除も 0 件になること。"""
     item = create_item(user_a[1])
     with rest_client(user_b[1]) as c:
         assert c.get("/items").json() == []
@@ -84,7 +80,6 @@ def test_other_users_items_are_invisible_and_untouchable(user_a, user_b):
 
 
 def test_cannot_insert_with_other_users_user_id(user_a, user_b):
-    """他のユーザーの user_id を指定した登録は RLS で拒否されること。"""
     with rest_client(user_a[1]) as c:
         res = c.post("/items", json={"user_id": user_b[0], "type": "book",
                                      "title": "t", "memo": "m"})
@@ -93,7 +88,6 @@ def test_cannot_insert_with_other_users_user_id(user_a, user_b):
 
 
 def test_publishable_key_alone_cannot_read_items(supabase_url):
-    """ユーザーのトークンなし（publishable key だけ）では items を読めないこと。"""
     res = httpx.get(f"{supabase_url}/rest/v1/items",
                     headers={"apikey": get_settings().supabase_publishable_key})
     assert res.status_code == 401
@@ -101,7 +95,6 @@ def test_publishable_key_alone_cannot_read_items(supabase_url):
 
 
 def test_forged_token_is_rejected(user_a):
-    """署名を改ざんしたトークンは拒否されること。"""
     with rest_client(user_a[1][:-2] + "xx") as c:
         res = c.get("/items")
     assert res.status_code == 401
