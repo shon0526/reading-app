@@ -12,8 +12,7 @@ from sqlalchemy.engine import make_url
 load_dotenv()
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-_dev_url = os.environ.get("DATABASE_URL")
-API_ROLE_PASSWORD = (_dev_url and make_url(_dev_url).password) or "test-only-password"
+API_ROLE_PASSWORD = "test-only-password"
 
 USER_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")

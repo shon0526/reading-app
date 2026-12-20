@@ -1,14 +1,23 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = ""
     supabase_url: str = ""
+    supabase_publishable_key: str = ""
     cors_origins: str = "http://localhost:5173"
+
+    @field_validator("supabase_publishable_key")
+    @classmethod
+    def _only_publishable_key(cls, v: str) -> str:
+        # secret key は RLS を回避するため、取り違えて置かれたら起動させない
+        if v and not v.startswith("sb_publishable_"):
+            raise ValueError("SUPABASE_PUBLISHABLE_KEY には sb_publishable_ で始まるキーを指定する")
+        return v
 
     @property
     def cors_origin_list(self) -> list[str]:

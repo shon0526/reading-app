@@ -16,8 +16,9 @@
   ▼
 [FastAPI バックエンド]
   │ ③ JWKS（公開鍵）で JWT を検証し、sub（ユーザーID）を取り出す 🚧
-  │ ④ reading_app_api ロールで DB 接続 → トランザクション内で
-  │    SET LOCAL ROLE authenticated ＋ request.jwt.claims を設定 🚧
+  │ ④ publishable key ＋ ユーザーの JWT で Data API を呼ぶ ✅（app/supabase.py）
+  ▼
+[Supabase Data API（PostgREST）] ── JWT を検証し、authenticated ロールと auth.uid() を設定
   ▼
 [Supabase PostgreSQL]
   ⑤ RLS により auth.uid() = user_id の行だけを操作可能 ✅
@@ -27,9 +28,9 @@
 | --- | --- | --- |
 | フロントエンド | ログイン・セッション管理、未ログイン時のリダイレクト、トークン付与 | ✅ |
 | バックエンド（認証） | JWT 検証（`app/auth.py`） | 🚧 |
-| バックエンド（DB セッション） | ロール切り替え・ユーザーID 設定（`app/db.py`） | 🚧 |
+| バックエンド（Data API） | ユーザーの JWT 付きクライアント（`app/supabase.py`） | ✅ |
 | バックエンド（CORS） | 許可オリジンの制限 | ✅ |
-| DB | テーブル権限・RLS・アプリ専用ロール | ✅（マイグレーション＋テスト） |
+| DB | テーブル権限・RLS | ✅（マイグレーション＋テスト） |
 
 ## 2. フロントエンドの認証
 
@@ -89,18 +90,13 @@
 
 現状、`backend/app/` には `config.py`・`main.py`・`routers/`（空）のみがあり、公開エンドポイントは認証不要の `GET /api/health` だけ。
 
-### 3.2 リクエストごとの DB セッション（`backend/app/db.py`）🚧 未実装
+### 3.2 Data API クライアント（`backend/app/supabase.py`）✅
 
-設計書 3.3 の方針：1 リクエスト＝1 トランザクションとし、先頭で次を実行する。
+設計書 3.3 の方針：`rest_client(access_token)` で、リクエストごとに `{SUPABASE_URL}/rest/v1` 向けのクライアントを作る。
 
-```sql
-SET LOCAL ROLE authenticated;
-SELECT set_config('request.jwt.claims', '{"sub": "<検証済み JWT の sub>", "role": "authenticated"}', true);
-```
-
-- どちらもトランザクション内限定なので、接続プール経由で別リクエストにユーザーID が残らない
-- ユーザーID は検証済み JWT の `sub` だけを使う（リクエストボディの値は使わない）
-- トランザクション途中で `commit()` しない（ロールが戻り、以降は権限エラーになる）
+- `apikey: <SUPABASE_PUBLISHABLE_KEY>` と `Authorization: Bearer <ユーザーの JWT>` を付ける。Supabase が JWT を検証し、`authenticated` ロールと `auth.uid()` を設定する
+- クライアントは共有しないため、別リクエストにトークンが残らない
+- `SUPABASE_PUBLISHABLE_KEY` が `sb_publishable_` で始まらない（secret key など）場合、設定の読み込みでエラーにする
 
 ### 3.3 CORS（`backend/app/main.py`）✅
 
@@ -115,12 +111,11 @@ SELECT set_config('request.jwt.claims', '{"sub": "<検証済み JWT の sub>", "
 | ロール | 用途 | 権限・属性 | 使う場所 |
 | --- | --- | --- | --- |
 | `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
-| `reading_app_api` | バックエンドの DB 接続 | `LOGIN NOINHERIT NOBYPASSRLS`。テーブル権限なし。`authenticated` のメンバー | ローカル・Render（`DATABASE_URL`） |
-| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | `reading_app_api` が `SET ROLE` で切り替える |
-| `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | 使わない |
+| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | ユーザーの JWT 付きで Data API を呼んだとき |
+| `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
+| `reading_app_api` | （旧）バックエンドの DB 直接接続 | `LOGIN NOINHERIT NOBYPASSRLS`。`authenticated` のメンバー | **使っていない**。削除は別のマイグレーションで行う |
 
-- `reading_app_api` は `NOINHERIT` のため、`SET ROLE authenticated` するまで `authenticated` の権限を使えない → **ロール切り替えを忘れると何もできない（フェイルクローズ）**
-- `reading_app_api` のパスワードはマイグレーションに書かず、手作業で `ALTER ROLE ... PASSWORD` する
+- **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
 - `downgrade` では `authenticated` の付与を取り消すが、ロール自体は削除しない
 
 ### 4.2 行レベルセキュリティ（RLS）
@@ -151,6 +146,16 @@ SELECT set_config('request.jwt.claims', '{"sub": "<検証済み JWT の sub>", "
 | `test_api_role_has_no_bypassrls_or_superuser` | `reading_app_api` は BYPASSRLS・SUPERUSER・INHERIT いずれも false |
 | `test_anon_cannot_access_items` | `anon` は permission denied |
 
+`backend/tests/test_supabase_rest.py`（ローカル Supabase の Data API に publishable key で接続）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_user_can_create_and_list_own_items` | JWT 付きで登録した行が自分の `user_id` で保存され、一覧に出る |
+| `test_other_users_items_are_invisible_and_untouchable` | 他ユーザーの行は一覧に出ず、更新・削除は 0 件 |
+| `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した登録は 403 |
+| `test_publishable_key_alone_cannot_read_items` | JWT なし（publishable key だけ）では 401 |
+| `test_forged_token_is_rejected` | 署名を改ざんした JWT は 401 |
+
 ## 5. Supabase Auth の設定
 
 ### 5.1 ローカル（`supabase/config.toml`）
@@ -177,14 +182,14 @@ SELECT set_config('request.jwt.claims', '{"sub": "<検証済み JWT の sub>", "
 | --- | --- | --- | --- |
 | `VITE_SUPABASE_URL` | フロント | Supabase プロジェクト URL | 公開可 |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | フロント | publishable key | 公開可 |
-| `SUPABASE_URL` | バックエンド | JWKS 取得元 | 公開可 |
-| `DATABASE_URL` | バックエンド | `reading_app_api` の接続文字列（本番は `sslmode=require`） | **秘匿** |
+| `SUPABASE_URL` | バックエンド | Data API の呼び出し先・JWKS 取得元 | 公開可 |
+| `SUPABASE_PUBLISHABLE_KEY` | バックエンド | publishable key（`sb_publishable_...` 以外は拒否） | 公開可 |
 | `CORS_ORIGINS` | バックエンド | 許可オリジン | 公開可 |
 | `MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` | ローカルのみ | `postgres` の接続文字列 | **秘匿**（Render に置かない） |
 
 ## 7. 未対応・注意点
 
-- **バックエンドの JWT 検証（`app/auth.py`）と RLS 用 DB セッション（`app/db.py`）が未実装**。items API（`/api/books`, `/api/sites`）もまだないため、現時点でフロントから API を呼んでも動作しない
+- **バックエンドの JWT 検証（`app/auth.py`）が未実装**。items API（`/api/books`, `/api/sites`）もまだないため、現時点でフロントから API を呼んでも動作しない
 - 上記に対応するテスト（`test_auth.py`, `test_items_api.py`）も未作成
 - ローカルの `supabase/config.toml` は `enable_signup = true` のまま。本番では管理画面で必ず無効化すること
 - 権限モデルは「ログインユーザー本人の行のみ」の 1 種類で、管理者ロールや共有機能はない
