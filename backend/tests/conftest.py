@@ -12,8 +12,6 @@ from sqlalchemy.engine import make_url
 load_dotenv()
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-API_ROLE_PASSWORD = "test-only-password"
-
 USER_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
@@ -31,8 +29,6 @@ def admin_engine():
 
     engine = create_engine(url)
     with engine.begin() as conn:
-        quoted = API_ROLE_PASSWORD.replace("'", "''")
-        conn.exec_driver_sql(f"alter role reading_app_api password '{quoted}'".replace("%", "%%"))
         for uid, email in ((USER_A, "a@example.com"), (USER_B, "b@example.com")):
             conn.execute(
                 text(
@@ -42,17 +38,6 @@ def admin_engine():
                 ),
                 {"id": uid, "email": email},
             )
-    yield engine
-    engine.dispose()
-
-
-@pytest.fixture(scope="session")
-def api_engine(admin_engine):
-    """reading_app_api ロール（アプリ本番と同じ接続）。"""
-    url = make_url(os.environ["TEST_DATABASE_URL"]).set(
-        username="reading_app_api", password=API_ROLE_PASSWORD
-    )
-    engine = create_engine(url)
     yield engine
     engine.dispose()
 
