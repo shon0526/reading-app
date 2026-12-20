@@ -603,9 +603,28 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 | ビルドコマンド | `pip install uv && uv sync --frozen --no-dev` |
 | 起動コマンド | `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
 | ヘルスチェック | `/api/health` |
-| 環境変数 | `DATABASE_URL`, `SUPABASE_URL`, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12` |
+| 環境変数 | `DATABASE_URL`, `SUPABASE_URL`, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12.12` |
+
+- `PYTHON_VERSION` は patch まで含めて指定する（Render の仕様で `3.12` のような省略形は使えない）
+- `CORS_ORIGINS` の末尾の `/` は読み込み時に取り除くため、付いていても付いていなくてもよい
+- `MIGRATION_DATABASE_URL`・`TEST_DATABASE_URL` は Render に置かない（アプリの起動には不要）
+- Render は Blueprint（`render.yaml`）を使わず、ダッシュボードで上表のとおり設定する
 
 マイグレーションは Render では実行しない。手元の PC から `uv run --env-file .env.production alembic upgrade head` を実行する。
+
+デプロイ手順（初回）：
+
+1. 本番 Supabase を 11.3 のとおり用意する（マイグレーション・`reading_app_api` のパスワード設定まで）
+2. `cd backend && uv run python scripts/check_db.py .env.production` で、2つの接続文字列がどちらも OK になることを確認する
+3. Render で Web Service を作り、上表の設定と環境変数を入れてデプロイする
+4. `https://<Render の URL>/api/health` が `{"status":"ok"}` を返すことを確認する
+5. Cloudflare Workers の URL が決まったら `CORS_ORIGINS` を更新する（保存時に再デプロイを選び、新しい値を反映する）
+
+本番マイグレーション手順（スキーマ変更時）：
+
+1. マイグレーションを含む PR を main にマージする前に、`backend` で `uv run --env-file .env.production alembic current` を実行し、本番の現在のリビジョンを確認する
+2. `uv run --env-file .env.production alembic upgrade head` を実行する
+3. もう一度 `alembic current` を実行し、`(head)` になっていることを確認してから PR をマージする（Render が新しいコードをデプロイする）
 
 ### 11.3 Supabase（本番）
 

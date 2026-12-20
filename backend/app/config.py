@@ -12,7 +12,9 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        # ブラウザが送る Origin には末尾の / が付かないため、取り除いてそろえる
+        origins = (o.strip().rstrip("/") for o in self.cors_origins.split(","))
+        return [o for o in origins if o]
 
 
 @lru_cache
