@@ -71,6 +71,7 @@ reading-app/
     ├── uv.lock
     ├── .python-version
     ├── .env.example               # 開発用
+    ├── .env.staging.example       # ステージング用
     ├── .env.production.example    # 本番用
     ├── scripts/
     │   └── check_db.py            # DB 接続確認
@@ -472,7 +473,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 
 フロントの環境変数はビルド後のコードに含まれ、誰でも見られる。公開してよい値だけを置く。
 
-### 8.2 バックエンド（開発は `backend/.env`、本番は `backend/.env.production`）
+### 8.2 バックエンド（開発は `backend/.env`、ステージングは `backend/.env.staging`、本番は `backend/.env.production`）
 
 | 変数 | 内容 | 置き場所 |
 | --- | --- | --- |
@@ -482,7 +483,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | `MIGRATION_DATABASE_URL` | `postgres` ロールでの接続文字列（Alembic 用） | **ローカルのみ**（Render には置かない） |
 | `TEST_DATABASE_URL` | ローカル Supabase の接続文字列（テスト用） | ローカルのみ |
 
-- `.env` と `.env.production` は `.gitignore` に入れ、リポジトリには `.env.example` と `.env.production.example` のみを置く
+- `.env`・`.env.staging`・`.env.production` は `.gitignore` に入れ、リポジトリには `.env.example`・`.env.staging.example`・`.env.production.example` のみを置く
 - service role key は使わないため、どこにも設定しない（パスワード変更時など、手元の作業でのみ使う）
 
 ## 9. 開発環境
@@ -505,9 +506,10 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | バックエンドテスト | `cd backend && uv run pytest` | — |
 | フロントエンドテスト | `cd frontend && npm test` | — |
 
-- 開発中はローカルの Supabase を使う。本番の Supabase に接続するのは、マイグレーションと接続確認のときだけ
-- 接続確認は `cd backend && uv run python scripts/check_db.py`（開発）、`uv run python scripts/check_db.py .env.production`（本番）
-- `.env.production` は `.worktreeinclude` の対象外なので、worktree には引き継がれない
+- 開発中はローカルの Supabase を使う。ステージング・本番の Supabase に接続するのは、マイグレーションと接続確認のときだけ
+- テスト（`TEST_DATABASE_URL`）はテーブルの中身を書き換えるため、ローカルの Supabase でのみ実行する。ステージング・本番には向けない
+- 接続確認は `cd backend && uv run python scripts/check_db.py`（開発）、`uv run python scripts/check_db.py .env.staging`（ステージング）、`uv run python scripts/check_db.py .env.production`（本番）
+- `.env.staging` と `.env.production` は `.worktreeinclude` の対象外なので、worktree には引き継がれない
 - ローカルの `reading_app_api` のパスワードは、マイグレーション後に `alter role reading_app_api password '...'` で設定する
 
 ## 10. テスト設計（テスト駆動開発）
@@ -622,11 +624,14 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 
 本番マイグレーション手順（スキーマ変更時）：
 
-1. マイグレーションを含む PR を main にマージする前に、`backend` で `uv run --env-file .env.production alembic current` を実行し、本番の現在のリビジョンを確認する
-2. `uv run --env-file .env.production alembic upgrade head` を実行する
-3. もう一度 `alembic current` を実行し、`(head)` になっていることを確認してから PR をマージする（Render が新しいコードをデプロイする）
+1. 先にステージングで試す：`backend` で `uv run --env-file .env.staging alembic upgrade head` を実行し、`uv run python scripts/check_db.py .env.staging` が OK になることを確認する（失敗したら本番には流さず、マイグレーションを直す）
+2. マイグレーションを含む PR を main にマージする前に、`uv run --env-file .env.production alembic current` を実行し、本番の現在のリビジョンを確認する
+3. `uv run --env-file .env.production alembic upgrade head` を実行する
+4. もう一度 `alembic current` を実行し、`(head)` になっていることを確認してから PR をマージする（Render が新しいコードをデプロイする）
 
-### 11.3 Supabase（本番）
+### 11.3 Supabase（ステージング・本番）
+
+Supabase のプロジェクトはステージング用と本番用の2つを作り、どちらも下表のとおり設定する（ステージングは `.env.staging`、本番は `.env.production` を使う）。ステージングは本番に流す前にマイグレーションを試すための環境で、日々の開発やテストには使わない。
 
 | 作業 | 内容 |
 | --- | --- |
@@ -646,7 +651,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 2. DB：マイグレーション作成 → セキュリティテスト（RLS・権限）を先に書いて通す
 3. バックエンド：入力チェック → JWT 検証 → リポジトリ → API（一覧 → 詳細 → 登録 → 更新 → 削除）
 4. フロントエンド：`lib`（タグ変換・入力チェック）→ 認証（ログイン・ログアウト）→ 一覧 → 詳細 → 登録・編集 → 削除
-5. デプロイ：本番 Supabase の設定 → Render → Cloudflare Workers → CORS 設定の更新 → 本番での動作確認
+5. デプロイ：ステージング・本番 Supabase の設定 → Render → Cloudflare Workers → CORS 設定の更新 → 本番での動作確認
 
 ## 13. 実装時に確認する事項
 
