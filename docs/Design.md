@@ -80,7 +80,8 @@ reading-app/
     ├── migrations/
     │   ├── env.py
     │   └── versions/
-    │       └── 0001_create_items.py   # テーブル・RLS・ロール・権限
+    │       ├── 0001_create_items.py   # テーブル・RLS・権限
+    │       └── 0002_drop_reading_app_api_role.py  # 使わなくなったロールの削除
     ├── app/
     │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
     │   ├── config.py              # 環境変数の読み込み
@@ -119,8 +120,6 @@ reading-app/
 | `postgres` | マイグレーション（Alembic） | 管理者 | 手元の PC のみ |
 | `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の select / insert / update / delete | ユーザーのトークン付きで Data API を呼んだとき |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` の権限なし | publishable key だけで Data API を呼んだとき |
-
-マイグレーション `0001` が作る `reading_app_api` ロールは、直接接続をやめたため使っていない。削除は別のマイグレーションで行う。
 
 ### 3.3 リクエストごとの Data API クライアント
 
@@ -229,20 +228,11 @@ create policy items_delete_own on public.items
 -- 権限：authenticated にだけ CRUD を許可し、anon には何も与えない
 revoke all on public.items from anon;
 grant select, insert, update, delete on public.items to authenticated;
-
--- アプリ専用ロール（パスワードはマイグレーションに書かず、別途手作業で設定する）
-do $$
-begin
-  if not exists (select 1 from pg_roles where rolname = 'reading_app_api') then
-    create role reading_app_api login noinherit nobypassrls;
-  end if;
-end
-$$;
-grant authenticated to reading_app_api;
 ```
 
 - `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
 - ダウングレード（`downgrade`）では上記を逆順に削除する
+- `0001` はバックエンドが DB に直接接続していたころのロール `reading_app_api` も作る。Data API に切り替えたため、`0002` で削除する
 
 ### 4.3 入力チェックの役割分担
 

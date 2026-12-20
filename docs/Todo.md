@@ -13,7 +13,6 @@
 
 - [ ] `backend/.env.staging.example` をコピーして `backend/.env.staging` を作り、接続情報を入れる
 - [ ] `backend` で `uv run --env-file .env.staging alembic upgrade head` を実行する
-- [ ] SQL Editor で `alter role reading_app_api password '...'` を実行し、同じ値を `.env.staging` の `DATABASE_URL` に入れる
 - [ ] `uv run python scripts/check_db.py .env.staging` で2つの接続がどちらも OK になる
 - [ ] ユーザーを作成する（Auto Confirm User にチェック）
 - [ ] サインアップを無効にする
@@ -25,7 +24,6 @@
 
 - [ ] `backend/.env.production.example` をコピーして `backend/.env.production` を作り、接続情報を入れる
 - [ ] `backend` で `uv run --env-file .env.production alembic upgrade head` を実行する
-- [ ] SQL Editor で `reading_app_api` のパスワードを設定し、`.env.production` の `DATABASE_URL` に入れる
 - [ ] `uv run python scripts/check_db.py .env.production` で2つの接続がどちらも OK になる
 - [ ] ユーザーを作成する（Auto Confirm User にチェック）
 - [ ] サインアップを無効にする
@@ -35,8 +33,8 @@
 
 - [ ] Web Service を作成し、GitHub リポジトリを連携する（設定値は Design.md 11.2）
 - [ ] 環境変数を設定する（本番の値）
-  - `DATABASE_URL`
   - `SUPABASE_URL`
+  - `SUPABASE_PUBLISHABLE_KEY`
   - `CORS_ORIGINS`（`https://reading-app.<サブドメイン>.workers.dev`）
   - `PYTHON_VERSION=3.12.12`
 - [ ] `https://<Render の URL>/api/health` が `{"status":"ok"}` を返す

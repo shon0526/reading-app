@@ -113,7 +113,6 @@
 | `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
 | `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | ユーザーの JWT 付きで Data API を呼んだとき |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
-| `reading_app_api` | （旧）バックエンドの DB 直接接続 | `LOGIN NOINHERIT NOBYPASSRLS`。`authenticated` のメンバー | **使っていない**。削除は別のマイグレーションで行う |
 
 - **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
 - `downgrade` では `authenticated` の付与を取り消すが、ロール自体は削除しない
@@ -136,14 +135,13 @@
 
 | テスト | 確認内容 |
 | --- | --- |
-| `test_cannot_read_items_without_role_switch` / `test_cannot_write_items_without_role_switch` | `reading_app_api` のままでは読み書きとも permission denied |
 | `test_user_id_defaults_to_auth_uid` | `user_id` 省略時はログインユーザーの ID になる |
 | `test_other_users_items_are_not_listed` | 他ユーザーの行は見えない |
 | `test_cannot_update_or_delete_other_users_items` | 他ユーザーの行は更新・削除できない（影響行数 0） |
 | `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した INSERT は RLS 違反 |
 | `test_cannot_change_user_id_to_other_user` | `user_id` を他人に書き換える UPDATE は RLS 違反 |
 | `test_no_items_visible_when_user_not_set` | ロール切り替えのみでユーザーID 未設定なら何も見えない |
-| `test_api_role_has_no_bypassrls_or_superuser` | `reading_app_api` は BYPASSRLS・SUPERUSER・INHERIT いずれも false |
+| `test_api_role_is_dropped` | 使わなくなった `reading_app_api` ロールが残っていない |
 | `test_anon_cannot_access_items` | `anon` は permission denied |
 
 `backend/tests/test_supabase_rest.py`（ローカル Supabase の Data API に publishable key で接続）：
