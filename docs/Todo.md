@@ -11,12 +11,12 @@
 
 ## 1. Supabase：ステージング
 
-- [ ] `backend/.env.staging.example` をコピーして `backend/.env.staging` を作り、接続情報を入れる
-- [ ] `backend` で `uv run --env-file .env.staging alembic upgrade head` を実行する
-- [ ] `uv run python scripts/check_db.py .env.staging` で2つの接続がどちらも OK になる
-- [ ] ユーザーを作成する（Auto Confirm User にチェック）
-- [ ] サインアップを無効にする
-- [ ] JWT の非対称鍵（Signing Keys）が有効なことを確認する
+- [x] `backend/.env.staging.example` をコピーして `backend/.env.staging` を作り、接続情報を入れる
+- [x] `backend` で `uv run --env-file .env.staging alembic upgrade head` を実行する
+- [x] `uv run python scripts/check_db.py .env.staging` で2つの接続がどちらも OK になる
+- [x] ユーザーを作成する（Auto Confirm User にチェック）
+- [x] サインアップを無効にする
+- [x] JWT の非対称鍵（Signing Keys）が有効なことを確認する
 
 ## 2. Supabase：本番
 
