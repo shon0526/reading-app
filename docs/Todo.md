@@ -41,17 +41,17 @@
 
 ## 4. Cloudflare Workers（フロントエンド）
 
-- [ ] Workers Builds で GitHub リポジトリを連携する
+- [x] Workers Builds で GitHub リポジトリを連携する
   - プロジェクト名：`reading-app`
   - ルートディレクトリ：`frontend`
   - ビルドコマンド：`npm run build`
   - デプロイコマンド：`npx wrangler deploy`
   - プロダクションブランチ：`main`
-- [ ] **ビルド変数**を設定する（実行時の変数では反映されない）
+- [x] **ビルド変数**を設定する（実行時の変数では反映されない）
   - `VITE_SUPABASE_URL`
   - `VITE_SUPABASE_PUBLISHABLE_KEY`
   - `VITE_API_BASE_URL`（Render の URL。末尾の `/` は付けない）
-- [ ] 初回のデプロイが成功する
+- [x] 初回のデプロイが成功する
 
 ## 5. つなぎ込み
 
