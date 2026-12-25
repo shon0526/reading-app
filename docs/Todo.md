@@ -22,36 +22,36 @@
 
 ステージングで問題がないことを確認してから行う。
 
-- [ ] `backend/.env.production.example` をコピーして `backend/.env.production` を作り、接続情報を入れる
-- [ ] `backend` で `uv run --env-file .env.production alembic upgrade head` を実行する
-- [ ] `uv run python scripts/check_db.py .env.production` で2つの接続がどちらも OK になる
-- [ ] ユーザーを作成する（Auto Confirm User にチェック）
-- [ ] サインアップを無効にする
-- [ ] JWT の非対称鍵（Signing Keys）が有効なことを確認する
+- [x] `backend/.env.production.example` をコピーして `backend/.env.production` を作り、接続情報を入れる
+- [x] `backend` で `uv run --env-file .env.production alembic upgrade head` を実行する
+- [x] `uv run python scripts/check_db.py .env.production` で2つの接続がどちらも OK になる
+- [x] ユーザーを作成する（Auto Confirm User にチェック）
+- [x] サインアップを無効にする
+- [x] JWT の非対称鍵（Signing Keys）が有効なことを確認する
 
 ## 3. Render（バックエンド）
 
-- [ ] Web Service を作成し、GitHub リポジトリを連携する（設定値は Design.md 11.2）
-- [ ] 環境変数を設定する（本番の値）
+- [x] Web Service を作成し、GitHub リポジトリを連携する（設定値は Design.md 11.2）
+- [x] 環境変数を設定する（本番の値）
   - `SUPABASE_URL`
   - `SUPABASE_PUBLISHABLE_KEY`
   - `CORS_ORIGINS`（`https://reading-app.<サブドメイン>.workers.dev`）
   - `PYTHON_VERSION=3.12.12`
-- [ ] `https://<Render の URL>/api/health` が `{"status":"ok"}` を返す
+- [x] `https://<Render の URL>/api/health` が `{"status":"ok"}` を返す
 
 ## 4. Cloudflare Workers（フロントエンド）
 
-- [ ] Workers Builds で GitHub リポジトリを連携する
+- [x] Workers Builds で GitHub リポジトリを連携する
   - プロジェクト名：`reading-app`
   - ルートディレクトリ：`frontend`
   - ビルドコマンド：`npm run build`
   - デプロイコマンド：`npx wrangler deploy`
   - プロダクションブランチ：`main`
-- [ ] **ビルド変数**を設定する（実行時の変数では反映されない）
+- [x] **ビルド変数**を設定する（実行時の変数では反映されない）
   - `VITE_SUPABASE_URL`
   - `VITE_SUPABASE_PUBLISHABLE_KEY`
   - `VITE_API_BASE_URL`（Render の URL。末尾の `/` は付けない）
-- [ ] 初回のデプロイが成功する
+- [x] 初回のデプロイが成功する
 
 ## 5. つなぎ込み
 
