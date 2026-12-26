@@ -15,7 +15,6 @@ export function LoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (submitting) return
     setSubmitting(true)
     setError(null)
     const { error } = await supabase.auth.signInWithPassword({ email, password })
