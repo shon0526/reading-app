@@ -14,7 +14,7 @@ export function ItemEditPage({ type }: { type: ItemType }) {
 
   return (
     <main className="page">
-      <h1>{TYPE_LABELS[type]}の編集</h1>
+      <h1 className="form-title">{TYPE_LABELS[type]}の編集</h1>
       <LoadStatus loading={loading} slow={slow} error={error} onReload={reload} />
       {item && (
         <ItemForm

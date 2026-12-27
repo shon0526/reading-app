@@ -18,6 +18,9 @@ a {
 .page.narrow {
   max-width: 400px;
 }
+.form-title {
+  text-align: center;
+}
 .page-head {
   display: flex;
   align-items: center;

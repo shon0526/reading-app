@@ -10,7 +10,7 @@ export function ItemNewPage({ type }: { type: ItemType }) {
 
   return (
     <main className="page">
-      <h1>{TYPE_LABELS[type]}の登録</h1>
+      <h1 className="form-title">{TYPE_LABELS[type]}の登録</h1>
       <ItemForm
         type={type}
         onSubmit={async (input) => {
