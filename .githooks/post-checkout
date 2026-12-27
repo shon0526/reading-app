@@ -1,9 +1,11 @@
 #!/bin/sh
-# worktree作成直後(git worktree add)にfrontendの依存を入れる。
+# worktree作成直後(git worktree add)に.envをコピーし、frontendの依存を入れる。
 # 有効化(クローンごとに1回): git config core.hooksPath .githooks
 # $1が全ゼロのときはworktree作成またはclone直後。通常のcheckoutでは何もしない。
 case "$1" in
   *[!0]*) exit 0 ;;
 esac
+copy_env=.claude/skills/create-worktree/scripts/copy-env.sh
+[ ! -f "$copy_env" ] || sh "$copy_env"
 [ -f frontend/package.json ] || exit 0
 [ -d frontend/node_modules ] || (cd frontend && npm install)
