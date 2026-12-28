@@ -55,12 +55,12 @@
 
 ## 5. つなぎ込み
 
-- [ ] Render の `CORS_ORIGINS` が実際の Workers の URL と一致している
-- [ ] 必要に応じて、本番 Supabase の Site URL を Workers の URL にする
+- [x] Render の `CORS_ORIGINS` が実際の Workers の URL と一致している
+- [x] 必要に応じて、本番 Supabase の Site URL を Workers の URL にする
 
 ## 6. 本番の動作確認
 
-- [ ] ログインとログアウトができる
+- [x] ログインとログアウトができる
 - [ ] 一覧・詳細・登録・編集・削除ができる
 - [ ] 詳細ページを直接開いても、再読み込みしても表示される
 - [ ] 外部リンクが新しいタブで開く
