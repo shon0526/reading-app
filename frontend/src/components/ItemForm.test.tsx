@@ -36,13 +36,16 @@ test('本ではURLラベルが「URL（任意）」、サイトでは「URL」',
 test('編集時は既存値を初期表示し、タグは「, 」連結', () => {
   setup({ initial: item })
   expect(screen.getByLabelText('タイトル')).toHaveValue('既存タイトル')
-  expect(screen.getByLabelText('タグ（カンマ区切り）')).toHaveValue('a, b')
+  expect(screen.getAllByRole('listitem').map((li) => li.firstChild?.textContent)).toEqual([
+    'a',
+    'b',
+  ])
   expect(screen.getByLabelText('ステータス')).toHaveValue('reading')
 })
 
 test('必須項目が空なら項目ごとにエラーを出し、送信しない', async () => {
   const { user, onSubmit } = setup()
-  await user.click(screen.getByRole('button', { name: '保存' }))
+  await user.click(screen.getByRole('button', { name: '登録' }))
   expect(screen.getByText('タイトルを入力してください')).toBeInTheDocument()
   expect(screen.getByText('メモを入力してください')).toBeInTheDocument()
   expect(onSubmit).not.toHaveBeenCalled()
@@ -53,8 +56,8 @@ test('入力内容を API 用の形式にして送信する', async () => {
   await user.type(screen.getByLabelText('タイトル'), 'タイトル')
   await user.type(screen.getByLabelText('メモ'), 'メモ')
   await user.selectOptions(screen.getByLabelText('ステータス'), 'done')
-  await user.type(screen.getByLabelText('タグ（カンマ区切り）'), 'x、y,x')
-  await user.click(screen.getByRole('button', { name: '保存' }))
+  await user.type(screen.getByLabelText('タグ'), 'x、y,x')
+  await user.click(screen.getByRole('button', { name: '登録' }))
   expect(onSubmit).toHaveBeenCalledWith({
     title: 'タイトル',
     url: null,
@@ -83,4 +86,13 @@ test('キャンセルで onCancel を呼ぶ', async () => {
   const { user, onCancel } = setup()
   await user.click(screen.getByRole('button', { name: 'キャンセル' }))
   expect(onCancel).toHaveBeenCalled()
+})
+
+test('Enter と区切り文字でタグがチップになり、× で削除できる', async () => {
+  const { user, onSubmit } = setup({ initial: { ...item, tags: [] } })
+  await user.type(screen.getByLabelText('タグ'), 'x{Enter}y、z')
+  expect(onSubmit).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'タグ「x」を削除' }))
+  await user.click(screen.getByRole('button', { name: '保存' }))
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ tags: ['y', 'z'] }))
 })

@@ -1,0 +1,41 @@
+.box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 8px;
+  box-sizing: border-box;
+  border: 1px solid #1a1a1a;
+  background: rgb(255 255 255 / 70%);
+}
+.box:focus-within {
+  outline: 2px solid #1d4ed8;
+}
+.list {
+  display: contents;
+  list-style: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px;
+  border: 1px solid #1a1a1a;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.chip .remove {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  line-height: 1;
+}
+.box .input {
+  flex: 1;
+  min-width: 6em;
+  padding: 2px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+}

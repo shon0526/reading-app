@@ -5,6 +5,7 @@ import { toItemInput, validateItem, type FormErrors } from '../lib/validation'
 import type { Item, ItemFormValues, ItemInput, ItemType } from '../types'
 import { STATUS_LABELS, STATUSES } from '../types'
 import styles from './ItemForm.module.css'
+import { TagInput } from './TagInput'
 
 interface Props {
   type: ItemType
@@ -26,6 +27,7 @@ function toFormValues(item?: Item): ItemFormValues {
 /** 登録・編集フォーム（本・サイト共通） */
 export function ItemForm({ type, initial, onSubmit, onCancel }: Props) {
   const [values, setValues] = useState<ItemFormValues>(() => toFormValues(initial))
+  const [tagDraft, setTagDraft] = useState('')
   const [errors, setErrors] = useState<FormErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -39,13 +41,15 @@ export function ItemForm({ type, initial, onSubmit, onCancel }: Props) {
     if (submitting) return
     setFormError(null)
 
-    const found = validateItem(type, values)
+    // 入力途中のタグも送信内容に含める
+    const submitted = { ...values, tags: `${values.tags},${tagDraft}` }
+    const found = validateItem(type, submitted)
     setErrors(found)
     if (Object.keys(found).length > 0) return
 
     setSubmitting(true)
     try {
-      await onSubmit(toItemInput(values))
+      await onSubmit(toItemInput(submitted))
     } catch (err) {
       setFormError(formatApiError(err))
       setSubmitting(false)
@@ -85,35 +89,45 @@ export function ItemForm({ type, initial, onSubmit, onCancel }: Props) {
         {errors.memo && <p className={styles.error}>{errors.memo}</p>}
       </div>
 
-      <div className={styles.field}>
-        <label htmlFor="status">ステータス</label>
-        <select
-          id="status"
-          value={values.status}
-          onChange={(e) => set('status', e.target.value as ItemFormValues['status'])}
-        >
-          <option value="">未選択</option>
-          {STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {STATUS_LABELS[s]}
-            </option>
-          ))}
-        </select>
-        {errors.status && <p className={styles.error}>{errors.status}</p>}
-      </div>
+      <div className={styles.row}>
+        <div className={styles.field}>
+          <label htmlFor="status">ステータス</label>
+          <select
+            id="status"
+            value={values.status}
+            onChange={(e) => set('status', e.target.value as ItemFormValues['status'])}
+          >
+            <option value="">未選択</option>
+            {STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {STATUS_LABELS[s]}
+              </option>
+            ))}
+          </select>
+          {errors.status && <p className={styles.error}>{errors.status}</p>}
+        </div>
 
-      <div className={styles.field}>
-        <label htmlFor="tags">タグ（カンマ区切り）</label>
-        <input id="tags" value={values.tags} onChange={(e) => set('tags', e.target.value)} />
-        {errors.tags && <p className={styles.error}>{errors.tags}</p>}
+        <div className={styles.field}>
+          <label htmlFor="tags">タグ</label>
+          <TagInput
+            id="tags"
+            value={values.tags}
+            draft={tagDraft}
+            onChange={(tags, draft) => {
+              set('tags', tags)
+              setTagDraft(draft)
+            }}
+          />
+          {errors.tags && <p className={styles.error}>{errors.tags}</p>}
+        </div>
       </div>
 
       <div className={styles.actions}>
-        <button type="submit" disabled={submitting}>
-          保存
-        </button>
         <button type="button" onClick={onCancel}>
           キャンセル
+        </button>
+        <button type="submit" disabled={submitting}>
+          {initial ? '保存' : '登録'}
         </button>
       </div>
     </form>

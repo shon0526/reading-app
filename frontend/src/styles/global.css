@@ -1,8 +1,9 @@
 :root {
   font-family: system-ui, -apple-system, 'Hiragino Sans', 'Noto Sans JP', sans-serif;
   line-height: 1.6;
-  color: #222;
-  background: #fff;
+  color: #1a1a1a;
+  /* Miro の背景 #ffc6c6（不透明度 70%）を白に重ねた色 */
+  background: #ffd7d7;
 }
 body {
   margin: 0;
@@ -18,8 +19,19 @@ a {
 .page.narrow {
   max-width: 400px;
 }
+.card {
+  max-width: 672px;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 6vw, 64px) 40px;
+  border: 1px solid #1a1a1a;
+  background: rgb(255 255 255 / 70%);
+}
 .form-title {
+  margin-top: 0;
   text-align: center;
+  font-size: 1.5rem;
+  font-weight: normal;
 }
 .page-head {
   display: flex;
@@ -43,8 +55,10 @@ textarea,
 select {
   font: inherit;
   padding: 6px 8px;
-  border: 1px solid #bbb;
+  border: 1px solid #1a1a1a;
   border-radius: 4px;
+  background: rgb(255 255 255 / 70%);
+  color: inherit;
 }
 button,
 .button {
@@ -74,7 +88,7 @@ table {
 th,
 td {
   padding: 8px;
-  border-bottom: 1px solid #ddd;
+  border-bottom: 1px solid #1a1a1a33;
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
