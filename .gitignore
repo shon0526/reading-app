@@ -11,3 +11,4 @@ node_modules/
 skills-lock.json
 .wrangler/
 .claude/worktrees/
+.miro/
