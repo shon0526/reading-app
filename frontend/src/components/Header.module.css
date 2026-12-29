@@ -3,7 +3,8 @@
   align-items: center;
   gap: clamp(12px, 3vw, 24px);
   white-space: nowrap;
-  padding: 12px 24px;
+  min-height: 56px;
+  padding: 0 clamp(12px, 3vw, 24px);
   border-bottom: 1px solid #1a1a1a;
 }
 .title {
@@ -12,9 +13,45 @@
 .nav {
   display: flex;
   flex: 1;
-  gap: 16px;
+  align-self: stretch;
+}
+.nav a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 44px;
+  padding: 0 clamp(8px, 2vw, 16px);
+  /* 選択時に文字の位置がずれないよう、上下に同じ太さの線を確保する */
+  border-block: 3px solid transparent;
+  color: inherit;
+  text-decoration: none;
+}
+.nav a:hover {
+  background: rgb(255 255 255 / 40%);
+}
+.nav a:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: -2px;
 }
 .nav a[aria-current='page'] {
+  border-bottom-color: #1a1a1a;
+  background: rgb(255 255 255 / 70%);
   font-weight: bold;
-  text-decoration: none;
+}
+/* 360px 幅などの小さいスマホで、ログアウトボタンが画面外にはみ出さないようにする */
+@media (max-width: 374px) {
+  .header {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .title {
+    font-size: 1rem;
+  }
+  .nav a {
+    padding: 0 4px;
+  }
+  .header button {
+    padding: 6px;
+  }
 }
