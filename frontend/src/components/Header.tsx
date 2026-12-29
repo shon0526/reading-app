@@ -14,7 +14,7 @@ export function Header() {
 
   return (
     <header className={styles.header}>
-      <span className={styles.title}>Reading App</span>
+      <span className={styles.title}>Reading-app</span>
       {session && (
         <>
           <nav className={styles.nav}>

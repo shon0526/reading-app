@@ -10,15 +10,17 @@ export function ItemNewPage({ type }: { type: ItemType }) {
 
   return (
     <main className="page">
-      <h1 className="form-title">{TYPE_LABELS[type]}の登録</h1>
-      <ItemForm
-        type={type}
-        onSubmit={async (input) => {
-          const created = await createItem(type, input)
-          navigate(`${base}/${created.id}`)
-        }}
-        onCancel={() => navigate(base)}
-      />
+      <div className="card">
+        <h1 className="form-title">{TYPE_LABELS[type]}の登録</h1>
+        <ItemForm
+          type={type}
+          onSubmit={async (input) => {
+            const created = await createItem(type, input)
+            navigate(`${base}/${created.id}`)
+          }}
+          onCancel={() => navigate(base)}
+        />
+      </div>
     </main>
   )
 }

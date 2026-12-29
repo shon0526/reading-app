@@ -14,19 +14,21 @@ export function ItemEditPage({ type }: { type: ItemType }) {
 
   return (
     <main className="page">
-      <h1 className="form-title">{TYPE_LABELS[type]}の編集</h1>
-      <LoadStatus loading={loading} slow={slow} error={error} onReload={reload} />
-      {item && (
-        <ItemForm
-          type={type}
-          initial={item}
-          onSubmit={async (input) => {
-            await updateItem(type, id, input)
-            navigate(`${base}/${id}`)
-          }}
-          onCancel={() => navigate(`${base}/${id}`)}
-        />
-      )}
+      <div className="card">
+        <h1 className="form-title">{TYPE_LABELS[type]}の編集</h1>
+        <LoadStatus loading={loading} slow={slow} error={error} onReload={reload} />
+        {item && (
+          <ItemForm
+            type={type}
+            initial={item}
+            onSubmit={async (input) => {
+              await updateItem(type, id, input)
+              navigate(`${base}/${id}`)
+            }}
+            onCancel={() => navigate(`${base}/${id}`)}
+          />
+        )}
+      </div>
     </main>
   )
 }

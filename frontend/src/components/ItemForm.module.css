@@ -1,15 +1,26 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
+  gap: 24px;
 }
 .field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+}
+.field input,
+.field textarea,
+.field select {
+  min-height: 44px;
+  box-sizing: border-box;
+  border-radius: 0;
+}
+.row {
+  display: grid;
+  grid-template-columns: 1fr 2.7fr;
+  gap: 40px;
+  align-items: start;
 }
 .error {
   color: #b00020;
@@ -24,5 +35,23 @@
 }
 .actions {
   display: flex;
-  gap: 8px;
+  justify-content: center;
+  gap: 72px;
+  margin-top: 16px;
+}
+.actions button {
+  min-width: 136px;
+  min-height: 44px;
+  border-color: #1a1a1a;
+  border-radius: 0;
+  background: rgb(255 255 255 / 70%);
+}
+@media (max-width: 560px) {
+  .row {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .actions {
+    gap: 16px;
+  }
 }
