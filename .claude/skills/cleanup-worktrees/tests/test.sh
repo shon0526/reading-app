@@ -18,6 +18,8 @@ finish() {
     kill "${sleeper}" 2>/dev/null
     wait "${sleeper}" 2>/dev/null
   fi
+  # テストで書き込み権限を外したディレクトリが残っていても消せるようにする
+  find "${root}" -type d ! -perm -u+w -exec chmod u+w {} +
   find "${root}" -depth -delete
 }
 trap finish EXIT
@@ -62,6 +64,7 @@ cat >"${root}/bin/claude" <<'EOF'
 cat "$STUB/agents.json"
 EOF
 chmod +x "${root}/bin/gh" "${root}/bin/claude"
+real_git=$(command -v git) || exit 1
 export PATH="${root}/bin:${PATH}"
 echo '[]' >"${STUB}/agents.json"
 
@@ -286,14 +289,121 @@ expect REMOVED with-branch "ブランチも削除しました"
 check "ブランチが消えた" no_branch feature/with-branch
 
 merged_wt moved
-# 判定の途中で HEAD が進んだ場合
+# --apply の途中(削除より前)で HEAD が進んだ場合
 cat >"${STUB}/claude-hook" <<EOF
 git -C "${wts}/moved" commit -q --allow-empty -m late
 EOF
 run --apply --delete-branch
-expect ERROR moved "ブランチ feature/moved は削除していません"
+expect SKIP moved ""
+check "HEAD が動いた worktree は残る" exists moved
 check "HEAD が動いたブランチは残る" has_branch feature/moved
 rm "${STUB}/claude-hook"
+
+# 最後の再確認の後(削除の実行中)に HEAD が進んでも、ブランチは消さない
+merged_wt moved-late
+cat >"${root}/bin/git" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" worktree remove "* ]]; then
+  "${real_git}" -C "${wts}/moved-late" commit -q --allow-empty -m late
+fi
+exec "${real_git}" "\$@"
+EOF
+chmod +x "${root}/bin/git"
+run --apply --delete-branch
+rm "${root}/bin/git"
+hash -r
+expect ERROR moved-late "ブランチ feature/moved-late は削除していません"
+check "削除中に HEAD が動いたブランチは残る" has_branch feature/moved-late
+
+# ---- 判定中や削除の直前の状態変化 ----------------------------------------------
+
+# 1回だけ実行される claude スタブのフックを置く
+# shellcheck disable=SC2016  # $STUB はフックの実行時に展開する
+set_hook() { printf 'rm "$STUB/claude-hook"\n%s\n' "$1" >"${STUB}/claude-hook"; }
+# 変化の種類ごとに、worktree $2 へ加える操作を出力する
+change_of() {
+  local q="git -C \"${wts}/$2\""
+  case $1 in
+    detach) echo "${q} checkout -q --detach && ${q} commit -q --allow-empty -m late" ;;
+    commit) echo "${q} commit -q --allow-empty -m late" ;;
+    switch) echo "${q} checkout -q -b feature/switched-$2" ;;
+    lock) echo "git -C \"${repo}\" worktree lock \"${wts}/$2\"" ;;
+    edit) echo "echo late >\"${wts}/$2/late.txt\"" ;;
+  esac
+}
+fresh_repo() {
+  repo="${root}/$1/repo main"
+  wts="${root}/$1/work trees"
+  mkdir -p "${root}/$1"
+  rm -f "${STUB}/pr"/*
+  echo '[]' >"${STUB}/agents.json"
+  new_repo
+}
+
+# a の判定中に、後で判定する b の状態が変わる
+for change in detach:"detached HEAD" commit:"マージ後の追加コミット" \
+  switch:"マージ済みの PR がありません" lock:"ロックされています"; do
+  kind=${change%%:*}
+  fresh_repo "other-${kind}"
+  merged_wt a
+  merged_wt b
+  set_hook "$(change_of "${kind}" b)"
+  run --apply --delete-branch
+  expect REMOVED a "マージ済み"
+  expect SKIP b "${change#*:}"
+  check "他の worktree の ${kind}: b は残る" exists b
+done
+
+# 判定中の worktree 自身の状態が変わる
+for change in detach:"detached HEAD" commit:"HEAD が変わりました" \
+  switch:"ブランチが切り替わりました" lock:"ロックされました" edit:"未コミット"; do
+  kind=${change%%:*}
+  fresh_repo "self-${kind}"
+  merged_wt a
+  set_hook "$(change_of "${kind}" a)"
+  run --apply --delete-branch
+  expect SKIP a "${change#*:}"
+  check "自身の ${kind}: worktree が残る" exists a
+  check "自身の ${kind}: ブランチが残る" has_branch feature/a
+done
+
+# ---- 削除が途中で失敗する条件 --------------------------------------------------
+
+registered() { git -C "${repo}" worktree list --porcelain | grep -qxF "worktree ${wts}/$1"; }
+
+fresh_repo readonly
+merged_wt a
+mkdir -p "${wts}/a/node_modules/x"
+echo 1 >"${wts}/a/node_modules/x/index.js"
+must chmod 555 "${wts}/a/node_modules/x"
+if [ -w "${wts}/a/node_modules/x" ]; then
+  echo "skip - 権限を無視できるユーザーのため、書き込み不可のテストは省略"
+else
+  run
+  expect SKIP a "削除できないディレクトリがあります"
+  run --apply
+  expect SKIP a "削除できないディレクトリがあります"
+  check "書き込み不可: ファイルが残る" test -f "${wts}/a/a.txt"
+  check "書き込み不可: 登録が残る" registered a
+  must chmod 755 "${wts}/a/node_modules/x"
+
+  # 判定の後で削除できなくなった場合
+  set_hook "chmod 555 \"${wts}/a/node_modules/x\""
+  run --apply
+  expect ERROR a "部分的に削除され、登録が外れた可能性があります"
+  [ ! -d "${wts}/a/node_modules/x" ] || must chmod 755 "${wts}/a/node_modules/x"
+fi
+
+fresh_repo symlink
+merged_wt a
+must mv "${wts}/a" "${root}/symlink/moved"
+must ln -s "${root}/symlink/moved" "${wts}/a"
+run
+expect SKIP a "シンボリックリンク"
+run --apply
+expect SKIP a "シンボリックリンク"
+check "シンボリックリンク: ファイルが残る" test -f "${root}/symlink/moved/a.txt"
+check "シンボリックリンク: 登録が残る" registered a
 
 echo "# 引数"
 run --unknown

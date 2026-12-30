@@ -27,11 +27,14 @@ description: PRがマージ済みで不要になったgit worktreeを、dry-run�
 
 - `git worktree remove --force`、`rm -rf`、`git worktree unlock`
 - セッションやプロセスを終了させる
+- ディレクトリの権限を変える、シンボリックリンクを置き換える
 - 未コミット・未追跡のファイルを、commit・stash・削除・移動する
 - PRを作成・マージ・クローズする、ブランチを巻き戻す
 
 `SKIP` は結果として伝えるだけにする。どうするかはユーザーが決める。
-`ERROR` は確認に失敗したという意味で、削除してよいという意味ではない。原因を報告する。
+`ERROR` は確認や削除に失敗したという意味で、削除してよいという意味ではない。原因を報告する。
+`git worktree remove` に失敗した場合は、部分的に削除され登録が外れた可能性がある。
+残ったファイルと `git worktree list` の状態を確認して伝え、自分で後始末はしない。
 
 ## オプション
 
@@ -46,7 +49,11 @@ description: PRがマージ済みで不要になったgit worktreeを、dry-run�
 
 次のものも、安全のためスキップする。
 assume-unchanged / skip-worktreeのファイルがある（sparse checkoutを含む）、
-初期化済みサブモジュール・入れ子のリポジトリ・別のworktreeが中にある。
+初期化済みサブモジュール・入れ子のリポジトリ・別のworktreeが中にある、
+worktreeのパスがシンボリックリンク、削除できないディレクトリ（書き込み権限がないなど）がある。
+
+状態はworktreeごとに読み直し、`git worktree remove` の前にロック・detached HEAD・HEAD・ブランチ・
+未コミットの変更を再確認する。判定中に変わったworktreeは `SKIP` になる。
 
 ## 検出できないもの
 

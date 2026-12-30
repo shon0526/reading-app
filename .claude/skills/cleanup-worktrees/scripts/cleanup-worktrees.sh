@@ -63,39 +63,59 @@ trap cleanup EXIT
 
 # ---- worktree の一覧 ----------------------------------------------------------
 
-paths=()
-heads=()
-branches=()
-flags=() # main / bare / detached / locked の組
-lock_reasons=()
+# 判定や削除のたびに読み直す。失敗したら 1
+read_worktrees() {
+  local field
+  paths=()
+  heads=()
+  branches=()
+  flags=() # main / bare / detached / locked の組
+  lock_reasons=()
+  git -C "${main}" worktree list --porcelain -z >"${tmp}/worktrees" 2>/dev/null || return 1
+  n=-1
+  while IFS= read -r -d '' field; do
+    case ${field} in
+      "worktree "*)
+        n=$((n + 1))
+        paths[n]=${field#worktree }
+        heads[n]=""
+        branches[n]=""
+        flags[n]=""
+        lock_reasons[n]=""
+        ;;
+      "HEAD "*) heads[n]=${field#HEAD } ;;
+      "branch refs/heads/"*) branches[n]=${field#branch refs/heads/} ;;
+      bare) flags[n]="${flags[n]} bare" ;;
+      detached) flags[n]="${flags[n]} detached" ;;
+      locked) flags[n]="${flags[n]} locked" ;;
+      "locked "*)
+        flags[n]="${flags[n]} locked"
+        lock_reasons[n]=${field#locked }
+        ;;
+    esac
+  done <"${tmp}/worktrees"
+  [ "${n}" -ge 0 ] || return 1
+  flags[0]="${flags[0]} main"
+}
 
-git -C "${repo}" worktree list --porcelain -z >"${tmp}/worktrees" ||
-  die "worktree の一覧を取得できません: ${repo}"
-n=-1
-while IFS= read -r -d '' field; do
-  case ${field} in
-    "worktree "*)
-      n=$((n + 1))
-      paths[n]=${field#worktree }
-      heads[n]=""
-      branches[n]=""
-      flags[n]=""
-      lock_reasons[n]=""
-      ;;
-    "HEAD "*) heads[n]=${field#HEAD } ;;
-    "branch refs/heads/"*) branches[n]=${field#branch refs/heads/} ;;
-    bare) flags[n]="${flags[n]} bare" ;;
-    detached) flags[n]="${flags[n]} detached" ;;
-    locked) flags[n]="${flags[n]} locked" ;;
-    "locked "*)
-      flags[n]="${flags[n]} locked"
-      lock_reasons[n]=${field#locked }
-      ;;
-  esac
-done <"${tmp}/worktrees"
-[ "${n}" -ge 0 ] || die "worktree の一覧が空です"
-flags[0]="${flags[0]} main"
+# 一覧を読み直して、パス $1 の番号を WT_INDEX に入れる。
+# 0=ある / 1=登録がない / 2=一覧を読めない
+find_worktree() {
+  local k
+  read_worktrees || return 2
+  for ((k = 0; k <= n; k++)); do
+    if [ "${paths[k]}" = "$1" ]; then
+      WT_INDEX=${k}
+      return 0
+    fi
+  done
+  return 1
+}
+
+main=${repo}
+read_worktrees || die "worktree の一覧を取得できません: ${repo}"
 main=${paths[0]}
+all_paths=("${paths[@]}")
 
 # ---- パスの比較 ----------------------------------------------------------------
 
@@ -281,12 +301,80 @@ list_ignored() {
   done <"${tmp}/ignored"
 }
 
-# worktree $1 を判定して verdict と reason を設定する
+# 未コミットの変更がなければ 0
+check_clean() {
+  local status rc
+  # -c はサブモジュール内で動く git にも引き継がれる
+  status=$(git -C "$1" -c status.showUntrackedFiles=all status --porcelain \
+    --untracked-files=all --ignore-submodules=none 2>/dev/null) ||
+    { fail "git status に失敗しました"; return 1; }
+  [ -z "${status}" ] || { skip "未コミットまたは未追跡のファイルがあります"; return 1; }
+
+  # assume-unchanged と skip-worktree の変更は git status に出ない
+  git -C "$1" ls-files -v >"${tmp}/index" 2>/dev/null || { fail "git ls-files に失敗しました"; return 1; }
+  grep -q '^[a-zS] ' "${tmp}/index"
+  rc=$?
+  case ${rc} in
+    0) skip "assume-unchanged か skip-worktree のファイルがあり、変更を確認できません"; return 1 ;;
+    1) return 0 ;;
+    *) fail "index の確認に失敗しました"; return 1 ;;
+  esac
+}
+
+# worktree $1 の中に削除できないディレクトリがなければ 0。
+# 途中で削除に失敗すると、ファイルを残したまま登録だけが消えるため、先に確認する。
+check_removable() {
+  local d parent=${1%/*} rc
+  [ -w "${parent:-/}" ] || { skip "削除できないディレクトリがあります: ${parent:-/}"; return 1; }
+  # 読めないディレクトリがあると find は失敗するが、そのディレクトリ自体は出力される
+  find "$1" -type d -print0 >"${tmp}/dirs" 2>/dev/null
+  rc=$?
+  while IFS= read -r -d '' d; do
+    if [ ! -r "${d}" ] || [ ! -w "${d}" ] || [ ! -x "${d}" ]; then
+      skip "削除できないディレクトリがあります: ${d}"
+      return 1
+    fi
+  done <"${tmp}/dirs"
+  [ "${rc}" -eq 0 ] || { fail "ディレクトリを確認できません"; return 1; }
+}
+
+# 判定に使った状態(パス $1、HEAD $2、ブランチ $3)から変わっていなければ 0
+recheck() {
+  local rc i
+  [ ! -L "$1" ] || { skip "判定中にシンボリックリンクに変わりました"; return 1; }
+  check_clean "$1" || return 1
+  # 一覧は最後に読む。上の確認中に積まれたコミットも拾える
+  find_worktree "$1"
+  rc=$?
+  case ${rc} in
+    0) i=${WT_INDEX} ;;
+    1) skip "判定中に worktree の登録がなくなりました"; return 1 ;;
+    *) fail "worktree の一覧を読み直せません"; return 1 ;;
+  esac
+  case " ${flags[i]} " in
+    *" locked "*) skip "判定中にロックされました${lock_reasons[i]:+: ${lock_reasons[i]}}"; return 1 ;;
+    *" detached "*) skip "判定中に detached HEAD になりました"; return 1 ;;
+  esac
+  [ "${branches[i]}" = "$3" ] || { skip "判定中にブランチが切り替わりました"; return 1; }
+  [ "${heads[i]}" = "$2" ] || { skip "判定中に HEAD が変わりました"; return 1; }
+}
+
+# worktree $1 を判定して verdict と reason を設定する。
+# TARGET のときは target_head と target_branch に判定に使った値が入る。
 evaluate() {
-  local i=$1 wt real status gitdir rc j
-  wt=${paths[i]}
+  local wt=$1 i real gitdir rc j
   verdict=""
   reason=""
+
+  find_worktree "${wt}"
+  rc=$?
+  case ${rc} in
+    0) i=${WT_INDEX} ;;
+    1) skip "worktree の登録がなくなりました"; return ;;
+    *) fail "worktree の一覧を読み直せません"; return ;;
+  esac
+  target_head=${heads[i]}
+  target_branch=${branches[i]}
 
   case " ${flags[i]} " in
     *" main "*) skip "メインの worktree です"; return ;;
@@ -294,30 +382,17 @@ evaluate() {
     *" locked "*) skip "ロックされています${lock_reasons[i]:+: ${lock_reasons[i]}}"; return ;;
     *" detached "*) skip "detached HEAD です"; return ;;
   esac
+  [ ! -L "${wt}" ] || { skip "パスがシンボリックリンクです"; return; }
   [ -d "${wt}" ] || { skip "ディレクトリがありません"; return; }
-  if [ -z "${branches[i]}" ] || [ -z "${heads[i]}" ]; then
+  if [ -z "${target_branch}" ] || [ -z "${target_head}" ]; then
     fail "ブランチか HEAD が分かりません"
     return
   fi
   real=$(cd -P -- "${wt}" && pwd -P) || { fail "パスを解決できません"; return; }
 
-  # -c はサブモジュール内で動く git にも引き継がれる
-  status=$(git -C "${wt}" -c status.showUntrackedFiles=all status --porcelain \
-    --untracked-files=all --ignore-submodules=none 2>/dev/null) ||
-    { fail "git status に失敗しました"; return; }
-  [ -z "${status}" ] || { skip "未コミットまたは未追跡のファイルがあります"; return; }
+  check_clean "${wt}" || return
 
-  # assume-unchanged と skip-worktree の変更は git status に出ない
-  git -C "${wt}" ls-files -v >"${tmp}/index" 2>/dev/null || { fail "git ls-files に失敗しました"; return; }
-  grep -q '^[a-zS] ' "${tmp}/index"
-  rc=$?
-  case ${rc} in
-    0) skip "assume-unchanged か skip-worktree のファイルがあり、変更を確認できません"; return ;;
-    1) ;;
-    *) fail "index の確認に失敗しました"; return ;;
-  esac
-
-  for ((j = 0; j < ${#paths[@]}; j++)); do
+  for ((j = 0; j <= n; j++)); do
     [ "${j}" -ne "${i}" ] || continue
     is_inside "${paths[j]}" "${wt}" "${real}"
     rc=$?
@@ -328,6 +403,8 @@ evaluate() {
     esac
   done
 
+  check_removable "${wt}" || return
+
   gitdir=$(git -C "${wt}" rev-parse --absolute-git-dir) || { fail "git ディレクトリが分かりません"; return; }
   find "${wt}" -mindepth 2 -name .git >"${tmp}/nested" 2>/dev/null ||
     { fail "入れ子のリポジトリを確認できません"; return; }
@@ -336,10 +413,10 @@ evaluate() {
     return
   fi
 
-  check_pr "${wt}" "${branches[i]}" "${heads[i]}" || return
+  check_pr "${wt}" "${target_branch}" "${target_head}" || return
   list_ignored "${wt}" || { fail "ignore 対象ファイルを確認できません"; return; }
 
-  # 使用中の確認は、削除の直前になるよう最後に行う
+  # 使用中の確認は、削除の直前になるよう後ろで行う
   list_session_cwds || { fail "claude agents --json を確認できません"; return; }
   find_inside "${tmp}/sessions" "${wt}" "${real}"
   rc=$?
@@ -357,8 +434,11 @@ evaluate() {
     *) fail "プロセスの cwd を判定できません"; return ;;
   esac
 
+  # ここまでの間に状態が変わっていないか確認する。--apply ではこの直後に削除する
+  recheck "${wt}" "${target_head}" "${target_branch}" || return
+
   verdict=TARGET
-  reason="PR #${MERGED_PR} マージ済み (${branches[i]})"
+  reason="PR #${MERGED_PR} マージ済み (${target_branch})"
   [ -z "${IGNORED}" ] || reason="${reason}。ignore 対象も消えます: ${IGNORED}"
 }
 
@@ -378,17 +458,17 @@ remove_branch() {
 }
 
 remove_target() {
-  local i=$1 output
-  if ! output=$(git -C "${main}" -c status.showUntrackedFiles=all worktree remove -- "${paths[i]}" 2>&1); then
-    fail "git worktree remove に失敗しました: ${output}"
+  local output
+  if ! output=$(git -C "${main}" -c status.showUntrackedFiles=all worktree remove -- "$1" 2>&1); then
+    fail "git worktree remove に失敗しました。部分的に削除され、登録が外れた可能性があります。中身と git worktree list を確認してください: ${output}"
     return
   fi
   verdict=REMOVED
   [ "${delete_branch}" -eq 1 ] || return 0
-  if remove_branch "${branches[i]}" "${heads[i]}"; then
+  if remove_branch "${target_branch}" "${target_head}"; then
     reason="${reason}。ブランチも削除しました"
   else
-    fail "worktree は削除しましたが、ブランチ ${branches[i]} は削除していません"
+    fail "worktree は削除しましたが、ブランチ ${target_branch} は削除していません"
   fi
 }
 
@@ -398,10 +478,11 @@ targets=0
 removed=0
 skipped=0
 errors=0
-for ((i = 0; i < ${#paths[@]}; i++)); do
-  evaluate "${i}"
+# 対象は開始時の一覧のパス。状態は worktree ごとに読み直す
+for path in "${all_paths[@]}"; do
+  evaluate "${path}"
   if [ "${verdict}" = TARGET ] && [ "${apply}" -eq 1 ]; then
-    remove_target "${i}"
+    remove_target "${path}"
   fi
   case ${verdict} in
     TARGET) targets=$((targets + 1)) ;;
@@ -409,7 +490,7 @@ for ((i = 0; i < ${#paths[@]}; i++)); do
     SKIP) skipped=$((skipped + 1)) ;;
     *) verdict=ERROR; errors=$((errors + 1)) ;;
   esac
-  line="${paths[i]} — ${reason}"
+  line="${path} — ${reason}"
   # 改行などを含むパスでも1行に収める
   printf '%-7s %s\n' "${verdict}" "${line//[[:cntrl:]]/?}"
 done
