@@ -104,7 +104,7 @@
 - 許可メソッド：`GET`, `POST`, `PUT`, `DELETE`
 - 許可ヘッダー：`Authorization`, `Content-Type`
 
-## 4. DB の権限（`backend/migrations/versions/0001_create_items.py`）✅
+## 4. DB の権限（`backend/migrations/versions/`）✅
 
 ### 4.1 ロール
 
@@ -115,6 +115,8 @@
 | `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
 
 - **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
+- `alembic_version`（Alembic の管理用）は RLS を有効にしてポリシーを作らず、`anon` と `authenticated` の権限も外す（`0003`）
+- `public` に新しく作る表には、`anon` と `authenticated` の権限が自動では付かない（`0003`）。必要な分だけ `grant` する
 - `downgrade` では `authenticated` の付与を取り消すが、ロール自体は削除しない
 
 ### 4.2 行レベルセキュリティ（RLS）
@@ -143,6 +145,10 @@
 | `test_no_items_visible_when_user_not_set` | ロール切り替えのみでユーザーID 未設定なら何も見えない |
 | `test_api_role_is_dropped` | 使わなくなった `reading_app_api` ロールが残っていない |
 | `test_anon_cannot_access_items` | `anon` は permission denied |
+| `test_rls_is_enabled_on_all_public_tables` | `public` の全テーブルで RLS が有効 |
+| `test_api_roles_have_no_privileges_on_alembic_version` | `anon` と `authenticated` は `alembic_version` の権限を持たない |
+| `test_authenticated_has_only_crud_on_items` | `authenticated` の `items` への権限は CRUD だけ |
+| `test_new_public_tables_are_not_exposed_by_default` | 新しい表に `anon` と `authenticated` の権限が自動で付かない |
 
 `backend/tests/test_supabase_rest.py`（ローカル Supabase の Data API に publishable key で接続）：
 
@@ -151,7 +157,7 @@
 | `test_user_can_create_and_list_own_items` | JWT 付きで登録した行が自分の `user_id` で保存され、一覧に出る |
 | `test_other_users_items_are_invisible_and_untouchable` | 他ユーザーの行は一覧に出ず、更新・削除は 0 件 |
 | `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した登録は 403 |
-| `test_publishable_key_alone_cannot_read_items` | JWT なし（publishable key だけ）では 401 |
+| `test_publishable_key_alone_cannot_read_tables` | JWT なし（publishable key だけ）では `items` も `alembic_version` も 401 |
 | `test_forged_token_is_rejected` | 署名を改ざんした JWT は 401 |
 
 ## 5. Supabase Auth の設定

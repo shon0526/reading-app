@@ -23,7 +23,7 @@ def check_migration_db(raw_url: str) -> bool:
 
 
 def check_data_api(supabase_url: str, key: str) -> bool:
-    """publishable key で Data API に届き、ログインなしでは items を読めないことを確かめる。"""
+    """publishable key で Data API に届き、ログインなしでは public の表を読めないことを確かめる。"""
     print(f"SUPABASE_URL + SUPABASE_PUBLISHABLE_KEY: {supabase_url}")
     if not (supabase_url and key):
         print("  NG 未設定")
@@ -31,18 +31,24 @@ def check_data_api(supabase_url: str, key: str) -> bool:
     if not key.startswith("sb_publishable_"):
         print("  NG SUPABASE_PUBLISHABLE_KEY が sb_publishable_ で始まっていない")
         return False
+    # すべての表を確かめてから結果を返す（1つ目の NG で止めない）
+    return all([check_table_is_closed(supabase_url, key, table)
+                for table in ("items", "alembic_version")])
+
+
+def check_table_is_closed(supabase_url: str, key: str, table: str) -> bool:
     try:
-        res = httpx.get(f"{supabase_url.rstrip('/')}/rest/v1/items", params={"limit": 0},
+        res = httpx.get(f"{supabase_url.rstrip('/')}/rest/v1/{table}", params={"limit": 0},
                         headers={"apikey": key}, timeout=10)
         body = res.json()
     except Exception as e:
-        print(f"  NG {type(e).__name__}: {str(e).splitlines()[0]}")
+        print(f"  NG {table}: {type(e).__name__}: {str(e).splitlines()[0]}")
         return False
-    # 42501（anon には items の権限がない）が返れば、キーが通り DB まで届いている
+    # 42501（anon には表の権限がない）が返れば、キーが通り DB まで届いている
     if res.status_code == 401 and isinstance(body, dict) and body.get("code") == "42501":
-        print("  OK (ログインなしでは items を読めない)")
+        print(f"  OK (ログインなしでは {table} を読めない)")
         return True
-    print(f"  NG {res.status_code}: {body}")
+    print(f"  NG {table}: {res.status_code}: {body}")
     return False
 
 

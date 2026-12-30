@@ -115,6 +115,47 @@ def test_anon_cannot_access_items(admin_engine):
             conn.execute(text("select * from public.items"))
 
 
+def table_privileges(conn, table, role):
+    return set(conn.execute(
+        text("select a.privilege_type from pg_class c, aclexplode(c.relacl) a "
+             "where c.oid = cast(:t as regclass) and a.grantee = cast(:r as regrole)"),
+        {"t": table, "r": role},
+    ).scalars())
+
+
+def test_rls_is_enabled_on_all_public_tables(admin_engine):
+    """Data API に公開される public の全テーブルで RLS が有効なこと。"""
+    with admin_engine.connect() as conn:
+        assert conn.execute(
+            text("select relname from pg_class "
+                 "where relnamespace = 'public'::regnamespace "
+                 "and relkind in ('r', 'p') and not relrowsecurity")
+        ).scalars().all() == []
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_api_roles_have_no_privileges_on_alembic_version(admin_engine, role):
+    """Data API のロールは alembic_version に対する権限を持たないこと。"""
+    with admin_engine.connect() as conn:
+        assert table_privileges(conn, "public.alembic_version", role) == set()
+
+
+def test_authenticated_has_only_crud_on_items(admin_engine):
+    """authenticated の items への権限は CRUD だけで、RLS の効かない TRUNCATE などがないこと。"""
+    with admin_engine.connect() as conn:
+        assert table_privileges(conn, "public.items", "authenticated") == {
+            "SELECT", "INSERT", "UPDATE", "DELETE"}
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_new_public_tables_are_not_exposed_by_default(admin_engine, role):
+    """public に新しく作った表に、Data API のロールの権限が自動で付かないこと。"""
+    # commit しないので、表は接続を閉じるときにロールバックされる
+    with admin_engine.connect() as conn:
+        conn.execute(text("create table public.privilege_probe (id int)"))
+        assert table_privileges(conn, "public.privilege_probe", role) == set()
+
+
 def test_site_requires_url(admin_engine):
     """type が site の場合、url が必須であること。"""
     with admin_engine.begin() as conn:

@@ -87,8 +87,9 @@ def test_cannot_insert_with_other_users_user_id(user_a, user_b):
     assert res.json()["code"] == "42501"
 
 
-def test_publishable_key_alone_cannot_read_items(supabase_url):
-    res = httpx.get(f"{supabase_url}/rest/v1/items",
+@pytest.mark.parametrize("table", ["items", "alembic_version"])
+def test_publishable_key_alone_cannot_read_tables(supabase_url, table):
+    res = httpx.get(f"{supabase_url}/rest/v1/{table}",
                     headers={"apikey": get_settings().supabase_publishable_key})
     assert res.status_code == 401
     assert res.json()["code"] == "42501"
