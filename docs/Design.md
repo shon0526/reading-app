@@ -81,7 +81,8 @@ reading-app/
     │   ├── env.py
     │   └── versions/
     │       ├── 0001_create_items.py   # テーブル・RLS・権限
-    │       └── 0002_drop_reading_app_api_role.py  # 使わなくなったロールの削除
+    │       ├── 0002_drop_reading_app_api_role.py  # 使わなくなったロールの削除
+    │       └── 0003_lock_down_public_tables.py  # alembic_version の RLS・既定の権限の見直し
     ├── app/
     │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
     │   ├── config.py              # 環境変数の読み込み
@@ -233,6 +234,11 @@ grant select, insert, update, delete on public.items to authenticated;
 - `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
 - ダウングレード（`downgrade`）では上記を逆順に削除する
 - `0001` はバックエンドが DB に直接接続していたころのロール `reading_app_api` も作る。Data API に切り替えたため、`0002` で削除する
+- `0003` で、Data API から触れる範囲を必要な分だけに絞る
+  - Alembic が `public` に自動で作る `alembic_version` は、RLS を有効にし（ポリシーなし＝全拒否）、`anon` と `authenticated` の権限を外す
+  - `items` の `authenticated` の権限を CRUD だけにする（Supabase の既定権限で、RLS の対象外の `TRUNCATE` なども付いていたため）
+  - `postgres` が `public` に作る表へ `anon` と `authenticated` の権限が自動で付く既定の設定をやめる
+- **`public` に表を追加するときは、同じマイグレーションで RLS の有効化・ポリシー・`grant` を必ず書く。** `grant` を書かないと Data API から使えず、RLS を忘れると `test_security.py` が失敗する
 
 ### 4.3 入力チェックの役割分担
 
@@ -517,6 +523,8 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 - ユーザー A で作ったデータは、ユーザー B の一覧・詳細・更新・削除の対象にならない（404 になる）
 - 本の ID を `/api/sites/{id}` で指定しても取得できない
 - ユーザーのトークンを付けずに（publishable key だけで）`items` を読むと権限エラーになる（フェイルクローズ）。Data API 経由の確認は `test_supabase_rest.py` で行う
+- `public` の全テーブルで RLS が有効になっている。`alembic_version` は Data API のロールから操作できない
+- `items` の `authenticated` の権限は CRUD だけで、新しく作った表には権限が自動で付かない
 - `set_config` でユーザー B を設定した状態では、ユーザー A の行が見えない（RLS が効いている）
 - リクエストボディに `user_id` / `id` / `type` を含めると 422 になる
 
