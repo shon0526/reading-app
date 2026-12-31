@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Stop only what launch.sh started, delete the verification user (cascades to its items).
-# Evidence in artifacts/ is never touched.
 source "$(dirname "$0")/common.sh"
 for name in backend frontend; do
   pidfile="$RUN_DIR/$name.pid"

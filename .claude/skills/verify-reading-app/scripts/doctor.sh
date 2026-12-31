@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Read-only: is this instance worth driving? Exit 0 only if every check passes.
 source "$(dirname "$0")/common.sh"
 fail=0
 check() { if eval "$2" >/dev/null 2>&1; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
 
-owned() { # port pidfile: the listener on the port is the process (or child of) we started
+owned() {
   local pid; pid="$(cat "$RUN_DIR/$2.pid" 2>/dev/null)" || return 1
   lsof -tiTCP:"$1" -sTCP:LISTEN | while read -r l; do
     p="$l"; while [ "$p" -gt 1 ]; do [ "$p" = "$pid" ] && exit 0; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done

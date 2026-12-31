@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
-# 不要になった git worktree を削除する。既定は dry-run で、--apply を付けたときだけ削除する。
-# 使い方: cleanup-worktrees.sh [--repo PATH] [--apply] [--delete-branch]
-# 終了コード: 0=正常 / 1=確認や削除に失敗した worktree がある / 2=引数・依存・全体の失敗
-#
-# 方針: 確認できないものは削除しない。set -e には頼らず、終了コードを個別に確認する。
-# bash 3.2 で動かすこと(mapfile と連想配列は使わない)。
 set -uo pipefail
 
-# lsof の非 ASCII 文字の出力形式などを固定する
 export LC_ALL=C
-# 呼び出し元の環境変数で対象リポジトリや祖先判定が変わらないようにする
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE CDPATH
 export GIT_NO_REPLACE_OBJECTS=1
 
@@ -61,15 +53,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# ---- worktree の一覧 ----------------------------------------------------------
-
-# 判定や削除のたびに読み直す。失敗したら 1
 read_worktrees() {
   local field
   paths=()
   heads=()
   branches=()
-  flags=() # main / bare / detached / locked の組
+  flags=()
   lock_reasons=()
   git -C "${main}" worktree list --porcelain -z >"${tmp}/worktrees" 2>/dev/null || return 1
   n=-1
@@ -98,8 +87,6 @@ read_worktrees() {
   flags[0]="${flags[0]} main"
 }
 
-# 一覧を読み直して、パス $1 の番号を WT_INDEX に入れる。
-# 0=ある / 1=登録がない / 2=一覧を読めない
 find_worktree() {
   local k
   read_worktrees || return 2
@@ -117,10 +104,6 @@ read_worktrees || die "worktree の一覧を取得できません: ${repo}"
 main=${paths[0]}
 all_paths=("${paths[@]}")
 
-# ---- パスの比較 ----------------------------------------------------------------
-
-# シンボリックリンクを解決して RESOLVED に入れる。
-# 存在しない部分は、実在する祖先を解決した後ろにそのまま付け足す。
 resolve() {
   local p=$1 rest="" real
   [[ ${p} == /* ]] || return 1
@@ -135,13 +118,10 @@ resolve() {
   [ -n "${RESOLVED}" ] || RESOLVED=/
 }
 
-# $1 がディレクトリ $2($3 は $2 を解決したもの)と同じか、その中にあれば 0。
-# 0=中にある / 1=外 / 2=判定できない
 is_inside() {
   local d
   resolve "$1" || return 2
   [[ ${RESOLVED} == "$3" || ${RESOLVED} == "$3"/* ]] && return 0
-  # 大文字小文字や Unicode 正規化の違いは文字列比較で拾えないので、inode でも比べる
   d=${RESOLVED}
   while [ -n "${d}" ]; do
     [ "${d}" -ef "$2" ] && return 0
@@ -150,9 +130,6 @@ is_inside() {
   return 1
 }
 
-# ---- 使用中の確認 --------------------------------------------------------------
-
-# Claude Code のセッションの cwd を NUL 区切りで ${tmp}/sessions に書く
 list_session_cwds() {
   claude agents --json >"${tmp}/agents.json" 2>/dev/null </dev/null || return 1
   jq -es 'length == 1 and (.[0] | type == "array" and all(.[];
@@ -161,8 +138,6 @@ list_session_cwds() {
   jq -j '.[] | .cwd + "\u0000"' "${tmp}/agents.json" >"${tmp}/sessions" 2>/dev/null || return 1
 }
 
-# 実行中プロセスの cwd を NUL 区切りで ${tmp}/processes に書く。
-# 自分自身が含まれなければ、一覧が欠けているとみなして失敗にする。
 list_process_cwds() {
   local d pid cwd stat field saw_self=0
   : >"${tmp}/processes" || return 1
@@ -173,7 +148,6 @@ list_process_cwds() {
         printf '%s\0' "${cwd}" >>"${tmp}/processes" || return 1
         [ "${pid}" != "$$" ] || saw_self=1
       elif [ -O "${d}" ]; then
-        # 自分のプロセスなのに読めない。終了済みとゾンビだけは無視する
         stat=""
         { read -r stat <"${d}/stat"; } 2>/dev/null
         [[ -z ${stat} || ${stat##*) } == [ZX]* ]] || return 1
@@ -185,7 +159,6 @@ list_process_cwds() {
       field=${field#$'\n'}
       case ${field} in
         "p$$") saw_self=1 ;;
-        # C ロケールの lsof は非 ASCII を \xNN で出すので元に戻す
         n/*) printf '%b\0' "${field#n}" >>"${tmp}/processes" || return 1 ;;
       esac
     done <"${tmp}/lsof"
@@ -193,8 +166,6 @@ list_process_cwds() {
   [ "${saw_self}" -eq 1 ]
 }
 
-# NUL 区切りの一覧 $1 に、worktree $2(解決済み $3)内のパスがあるかを調べる。
-# 0=ある(FOUND に入れる) / 1=ない / 2=判定できない
 find_inside() {
   local cwd rc
   while IFS= read -r -d '' cwd; do
@@ -209,16 +180,12 @@ find_inside() {
   return 1
 }
 
-# ---- 削除条件の判定 ------------------------------------------------------------
-
 skip() { verdict=SKIP; reason=$1; }
 fail() { verdict=ERROR; reason=$1; }
 
-# オープンな PR がなく、HEAD を含むマージ済み PR があれば MERGED_PR に番号を入れて 0
 check_pr() {
   local wt=$1 branch=$2 head=$3 upstream rc name names open merged count number oid
   names=("${branch}")
-  # ローカルと違う名前で push したブランチは、upstream の名前でもオープン PR を探す
   upstream=$(git -C "${wt}" config --get "branch.${branch}.merge")
   rc=$?
   [ "${rc}" -le 1 ] || { fail "upstream の設定を読めません"; return 1; }
@@ -277,14 +244,12 @@ check_pr() {
   return 1
 }
 
-# ignore 対象で一緒に消えるファイルを IGNORED に入れる
 list_ignored() {
   local f s dir prefix best previous=""
   IGNORED=""
   git -C "$1" ls-files -z --others --ignored --exclude-standard >"${tmp}/ignored" 2>/dev/null ||
     return 1
   while IFS= read -r -d '' f; do
-    # 依存やキャッシュは中身を並べず、最も浅いディレクトリ名だけにする
     s=/${f}
     best=""
     for dir in node_modules .venv __pycache__ .pytest_cache; do
@@ -301,16 +266,13 @@ list_ignored() {
   done <"${tmp}/ignored"
 }
 
-# 未コミットの変更がなければ 0
 check_clean() {
   local status rc
-  # -c はサブモジュール内で動く git にも引き継がれる
   status=$(git -C "$1" -c status.showUntrackedFiles=all status --porcelain \
     --untracked-files=all --ignore-submodules=none 2>/dev/null) ||
     { fail "git status に失敗しました"; return 1; }
   [ -z "${status}" ] || { skip "未コミットまたは未追跡のファイルがあります"; return 1; }
 
-  # assume-unchanged と skip-worktree の変更は git status に出ない
   git -C "$1" ls-files -v >"${tmp}/index" 2>/dev/null || { fail "git ls-files に失敗しました"; return 1; }
   grep -q '^[a-zS] ' "${tmp}/index"
   rc=$?
@@ -321,12 +283,9 @@ check_clean() {
   esac
 }
 
-# worktree $1 の中に削除できないディレクトリがなければ 0。
-# 途中で削除に失敗すると、ファイルを残したまま登録だけが消えるため、先に確認する。
 check_removable() {
   local d parent=${1%/*} rc
   [ -w "${parent:-/}" ] || { skip "削除できないディレクトリがあります: ${parent:-/}"; return 1; }
-  # 読めないディレクトリがあると find は失敗するが、そのディレクトリ自体は出力される
   find "$1" -type d -print0 >"${tmp}/dirs" 2>/dev/null
   rc=$?
   while IFS= read -r -d '' d; do
@@ -338,12 +297,10 @@ check_removable() {
   [ "${rc}" -eq 0 ] || { fail "ディレクトリを確認できません"; return 1; }
 }
 
-# 判定に使った状態(パス $1、HEAD $2、ブランチ $3)から変わっていなければ 0
 recheck() {
   local rc i
   [ ! -L "$1" ] || { skip "判定中にシンボリックリンクに変わりました"; return 1; }
   check_clean "$1" || return 1
-  # 一覧は最後に読む。上の確認中に積まれたコミットも拾える
   find_worktree "$1"
   rc=$?
   case ${rc} in
@@ -359,8 +316,6 @@ recheck() {
   [ "${heads[i]}" = "$2" ] || { skip "判定中に HEAD が変わりました"; return 1; }
 }
 
-# worktree $1 を判定して verdict と reason を設定する。
-# TARGET のときは target_head と target_branch に判定に使った値が入る。
 evaluate() {
   local wt=$1 i real gitdir rc j
   verdict=""
@@ -416,7 +371,6 @@ evaluate() {
   check_pr "${wt}" "${target_branch}" "${target_head}" || return
   list_ignored "${wt}" || { fail "ignore 対象ファイルを確認できません"; return; }
 
-  # 使用中の確認は、削除の直前になるよう後ろで行う
   list_session_cwds || { fail "claude agents --json を確認できません"; return; }
   find_inside "${tmp}/sessions" "${wt}" "${real}"
   rc=$?
@@ -434,7 +388,6 @@ evaluate() {
     *) fail "プロセスの cwd を判定できません"; return ;;
   esac
 
-  # ここまでの間に状態が変わっていないか確認する。--apply ではこの直後に削除する
   recheck "${wt}" "${target_head}" "${target_branch}" || return
 
   verdict=TARGET
@@ -442,9 +395,6 @@ evaluate() {
   [ -z "${IGNORED}" ] || reason="${reason}。ignore 対象も消えます: ${IGNORED}"
 }
 
-# ---- 削除 ----------------------------------------------------------------------
-
-# 判定時の HEAD $2 のままで、他の worktree が使っていなければブランチ $1 を消す
 remove_branch() {
   local field
   git -C "${main}" worktree list --porcelain -z >"${tmp}/after" || return 1
@@ -452,7 +402,6 @@ remove_branch() {
     [ "${field}" != "branch refs/heads/$1" ] || return 1
   done <"${tmp}/after"
   git -C "${main}" update-ref -d "refs/heads/$1" "$2" 2>/dev/null || return 1
-  # 追跡設定の後始末。設定がなければ失敗するが問題ない
   git -C "${main}" config --remove-section "branch.$1" 2>/dev/null
   return 0
 }
@@ -472,13 +421,10 @@ remove_target() {
   fi
 }
 
-# ---- 本体 ----------------------------------------------------------------------
-
 targets=0
 removed=0
 skipped=0
 errors=0
-# 対象は開始時の一覧のパス。状態は worktree ごとに読み直す
 for path in "${all_paths[@]}"; do
   evaluate "${path}"
   if [ "${verdict}" = TARGET ] && [ "${apply}" -eq 1 ]; then
@@ -491,7 +437,6 @@ for path in "${all_paths[@]}"; do
     *) verdict=ERROR; errors=$((errors + 1)) ;;
   esac
   line="${path} — ${reason}"
-  # 改行などを含むパスでも1行に収める
   printf '%-7s %s\n' "${verdict}" "${line//[[:cntrl:]]/?}"
 done
 

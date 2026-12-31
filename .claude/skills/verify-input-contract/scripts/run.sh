@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# One command: install harness deps if needed, then run the contract check twice.
-#   gate : NUL and lone surrogates excluded (known open findings F1, F2). Must pass: exit 1 if not.
-#   full : nothing excluded. While F1/F2 are open it is expected to FAIL; that is reported, not gated.
-# Exit: 0 gate passed, 1 gate failed (new finding or regression), 2 infrastructure problem.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ -d node_modules/fast-check ] || npm ci --silent || npm install --silent || exit 2
