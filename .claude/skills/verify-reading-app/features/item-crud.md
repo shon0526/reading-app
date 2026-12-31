@@ -1,6 +1,6 @@
 # Item create, edit, delete
 
-Forms at `/books/new`, `/sites/new`, `/books/:id/edit`, `/sites/:id/edit`; delete from the detail page. Form rules (title 1-200, memo 1-10000, `http(s)://` URL, site requires URL, max 10 tags) live in `frontend/src/lib/validation.ts` and mirror DB CHECK constraints in `backend/migrations/versions/0001_create_items.py`.
+Forms at `/books/new`, `/sites/new`, `/books/:id/edit`, `/sites/:id/edit`; delete from the detail page. Form rules (title 1-200, memo optional up to 10000 (blank is sent as null), `http(s)://` URL, site requires URL, max 10 tags) live in `frontend/src/lib/validation.ts` and mirror DB CHECK constraints in `backend/migrations/versions/0001_create_items.py` (`memo` made nullable in `0004_make_memo_nullable.py`).
 
 ## Sub-features
 

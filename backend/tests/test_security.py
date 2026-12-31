@@ -171,6 +171,13 @@ def test_book_allows_missing_url(admin_engine):
         insert_item(conn, type="book", url=None)
 
 
+def test_allows_missing_memo(admin_engine):
+    """memo なし（NULL）でも登録できること。"""
+    with admin_engine.begin() as conn:
+        as_user(conn, USER_A)
+        insert_item(conn, memo=None)
+
+
 @pytest.mark.parametrize(
     "over",
     [

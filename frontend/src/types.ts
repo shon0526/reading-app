@@ -19,7 +19,7 @@ export interface Item {
   id: string
   title: string
   url: string | null
-  memo: string
+  memo: string | null
   status: Status | null
   tags: string[]
   created_at: string
@@ -30,7 +30,7 @@ export interface Item {
 export interface ItemInput {
   title: string
   url: string | null
-  memo: string
+  memo: string | null
   status: Status | null
   tags: string[]
 }

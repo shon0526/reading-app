@@ -47,7 +47,6 @@ test('必須項目が空なら項目ごとにエラーを出し、送信しな�
   const { user, onSubmit } = setup()
   await user.click(screen.getByRole('button', { name: '登録' }))
   expect(screen.getByText('タイトルを入力してください')).toBeInTheDocument()
-  expect(screen.getByText('メモを入力してください')).toBeInTheDocument()
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
@@ -65,6 +64,13 @@ test('入力内容を API 用の形式にして送信する', async () => {
     status: 'done',
     tags: ['x', 'y'],
   })
+})
+
+test('メモが未入力でも null として送信する', async () => {
+  const { user, onSubmit } = setup()
+  await user.type(screen.getByLabelText('タイトル'), 'タイトル')
+  await user.click(screen.getByRole('button', { name: '登録' }))
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ memo: null }))
 })
 
 test('API の 422 エラーをフォーム上部に表示する', async () => {

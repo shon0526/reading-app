@@ -82,7 +82,8 @@ reading-app/
     │   └── versions/
     │       ├── 0001_create_items.py   # テーブル・RLS・権限
     │       ├── 0002_drop_reading_app_api_role.py  # 使わなくなったロールの削除
-    │       └── 0003_lock_down_public_tables.py  # alembic_version の RLS・既定の権限の見直し
+    │       ├── 0003_lock_down_public_tables.py  # alembic_version の RLS・既定の権限の見直し
+    │       └── 0004_make_memo_nullable.py  # memo を任意項目にする
     ├── app/
     │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
     │   ├── config.py              # 環境変数の読み込み
@@ -169,7 +170,7 @@ def rest_client(access_token: str) -> httpx.Client:
 | type | text | 不可 | | `book` / `site` |
 | title | text | 不可 | | タイトル |
 | url | text | 可 | | URL |
-| memo | text | 不可 | | 学んだことのメモ |
+| memo | text | 可 | | 学んだことのメモ |
 | status | text | 可 | | `want_to_read` / `reading` / `done` |
 | tags | text[] | 不可 | `'{}'` | タグ（複数） |
 | created_at | timestamptz | 不可 | `now()` | 登録日時（自動設定） |
@@ -189,7 +190,7 @@ create table public.items (
   type        text not null check (type in ('book', 'site')),
   title       text not null check (char_length(title) between 1 and 200),
   url         text check (url is null or (url ~ '^https?://' and char_length(url) <= 2048)),
-  memo        text not null check (char_length(memo) between 1 and 10000),
+  memo        text check (memo is null or char_length(memo) between 1 and 10000),
   status      text check (status is null or status in ('want_to_read', 'reading', 'done')),
   tags        text[] not null default '{}' check (cardinality(tags) <= 10),
   created_at  timestamptz not null default now(),
@@ -234,6 +235,7 @@ grant select, insert, update, delete on public.items to authenticated;
 - `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
 - ダウングレード（`downgrade`）では上記を逆順に削除する
 - `0001` はバックエンドが DB に直接接続していたころのロール `reading_app_api` も作る。Data API に切り替えたため、`0002` で削除する
+- `0001` では `memo` を `not null` で作る。任意項目にしたため、`0004` で `not null` を外す（上の SQL は適用後の状態）
 - `0003` で、Data API から触れる範囲を必要な分だけに絞る
   - Alembic が `public` に自動で作る `alembic_version` は、RLS を有効にし（ポリシーなし＝全拒否）、`anon` と `authenticated` の権限を外す
   - `items` の `authenticated` の権限を CRUD だけにする（Supabase の既定権限で、RLS の対象外の `TRUNCATE` なども付いていたため）
@@ -359,7 +361,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | --- | --- |
 | title | 前後の空白を除去し、1〜200文字 |
 | url | 前後の空白を除去し、`^https?://` に一致、2048文字以内。空文字は `null` として扱う |
-| memo | 1〜10,000文字（前後の空白だけの場合はエラー） |
+| memo | 任意。10,000文字以内。空文字・前後の空白だけの場合は `null` として扱う |
 | status | `want_to_read` / `reading` / `done` / `null` |
 | tags | 各タグの前後空白を除去、空のタグは除外、1タグ30文字以内、重複を除去、最大10個 |
 
@@ -436,7 +438,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 ### 7.4 表示ルール
 
 - 登録日は `YYYY/MM/DD` 形式（ブラウザのローカル時刻）で表示する
-- ステータス未設定の場合は「—」を表示する
+- ステータス・メモが未設定の場合は「—」を表示する
 - 外部リンクは `ExternalLink` コンポーネントで `target="_blank" rel="noopener noreferrer"` を付ける
 - ユーザーが入力した文字列は React の通常の描画（自動エスケープ）で表示し、`dangerouslySetInnerHTML` は使わない
 - URL は `http://` / `https://` で始まる場合だけリンクにする（`javascript:` などを防ぐ）

@@ -60,9 +60,10 @@ Files and symbols this verification describes:
 - `frontend/src/lib/tags.ts`: `parseTags`
 - `frontend/src/types.ts`: `STATUSES`
 - `backend/migrations/versions/0001_create_items.py`: all CHECK constraints, RLS policies, column defaults on `public.items`
+- `backend/migrations/versions/0004_make_memo_nullable.py`: `memo` is nullable (a blank memo is sent as `null`)
 - Harness: `scripts/check.ts` (generators + property), `scripts/db_bridge.py` (insert as the backend would)
 
-Sync commit: `71848ef`
+Sync commit: `885d6c0`
 
 `scripts/changed.sh` prints what changed in those files since the sync commit. When it reports changes, re-read the diff, update the generators or the property if the contract moved (a new field needs a generator in `check.ts` and a column in `db_bridge.py`), run `run.sh`, and only then move the sync commit above to the commit you checked. Never move it without running the check. When the routers land, add them to this record and extend `db_bridge.py` to go through HTTP.
 
