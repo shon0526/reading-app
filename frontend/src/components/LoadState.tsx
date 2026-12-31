@@ -7,7 +7,6 @@ interface Props {
   onReload: () => void
 }
 
-/** 読み込み中・エラー時の表示。表示すべき状態がなければ null を返す */
 export function LoadStatus({ loading, slow, error, onReload }: Props) {
   if (loading) {
     return (

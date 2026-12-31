@@ -35,7 +35,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       detail = (await res.json()).detail ?? detail
     } catch {
-      // 本文が JSON でない場合はステータステキストを使う
     }
     throw new ApiError(res.status, detail)
   }
@@ -61,7 +60,6 @@ export const updateItem = (type: ItemType, id: string, input: ItemInput) =>
 export const deleteItem = (type: ItemType, id: string) =>
   request<void>(`${basePath(type)}/${encodeURIComponent(id)}`, { method: 'DELETE' })
 
-/** 422 の detail（文字列または FastAPI 形式の配列）を表示用の文字列にする */
 export function formatApiError(e: unknown): string {
   if (e instanceof ApiError) {
     if (Array.isArray(e.detail)) {

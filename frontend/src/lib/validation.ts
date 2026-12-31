@@ -10,7 +10,6 @@ const MEMO_MAX = 10000
 const TAG_MAX_LENGTH = 30
 const TAG_MAX_COUNT = 10
 
-/** フォームの入力チェック（要件定義書 4.2）。エラーがなければ空オブジェクトを返す */
 export function validateItem(type: ItemType, values: ItemFormValues): FormErrors {
   const errors: FormErrors = {}
 
@@ -43,7 +42,6 @@ export function validateItem(type: ItemType, values: ItemFormValues): FormErrors
   return errors
 }
 
-/** フォーム入力値を API 送信用に変換する */
 export function toItemInput(values: ItemFormValues): ItemInput {
   const url = values.url.trim()
   const memo = values.memo.trim()

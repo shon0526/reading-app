@@ -26,7 +26,6 @@ export interface Item {
   updated_at: string
 }
 
-/** API に送る登録・更新の入力 */
 export interface ItemInput {
   title: string
   url: string | null
@@ -35,7 +34,6 @@ export interface ItemInput {
   tags: string[]
 }
 
-/** フォーム上の入力値（タグは文字列のまま） */
 export interface ItemFormValues {
   title: string
   url: string
