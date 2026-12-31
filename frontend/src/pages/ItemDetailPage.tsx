@@ -59,7 +59,7 @@ export function ItemDetailPage({ type }: { type: ItemType }) {
               <TagList tags={item.tags} />
             </dd>
             <dt>メモ</dt>
-            <dd className="memo">{item.memo}</dd>
+            <dd className="memo">{item.memo ?? '—'}</dd>
             <dt>登録日</dt>
             <dd>{formatDate(item.created_at)}</dd>
             <dt>更新日</dt>

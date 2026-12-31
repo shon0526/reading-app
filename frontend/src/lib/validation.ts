@@ -28,8 +28,7 @@ export function validateItem(type: ItemType, values: ItemFormValues): FormErrors
   }
 
   const memo = values.memo.trim()
-  if (memo === '') errors.memo = 'メモを入力してください'
-  else if (memo.length > MEMO_MAX) errors.memo = `メモは${MEMO_MAX.toLocaleString()}文字以内で入力してください`
+  if (memo.length > MEMO_MAX) errors.memo = `メモは${MEMO_MAX.toLocaleString()}文字以内で入力してください`
 
   if (values.status !== '' && !STATUSES.includes(values.status)) {
     errors.status = 'ステータスの選択が正しくありません'
@@ -47,10 +46,11 @@ export function validateItem(type: ItemType, values: ItemFormValues): FormErrors
 /** フォーム入力値を API 送信用に変換する */
 export function toItemInput(values: ItemFormValues): ItemInput {
   const url = values.url.trim()
+  const memo = values.memo.trim()
   return {
     title: values.title.trim(),
     url: url === '' ? null : url,
-    memo: values.memo.trim(),
+    memo: memo === '' ? null : memo,
     status: values.status === '' ? null : values.status,
     tags: parseTags(values.tags),
   }

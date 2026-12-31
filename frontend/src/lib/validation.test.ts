@@ -51,8 +51,8 @@ describe('validateItem', () => {
   })
 
   describe('memo', () => {
-    test('空は必須エラー', () => {
-      expect(validateItem('book', { ...valid, memo: ' ' }).memo).toBeDefined()
+    test('任意なので空白だけでもエラーにしない', () => {
+      expect(validateItem('book', { ...valid, memo: ' ' }).memo).toBeUndefined()
     })
     test('10,000文字は可、10,001文字は不可', () => {
       expect(validateItem('book', { ...valid, memo: 'a'.repeat(10000) }).memo).toBeUndefined()
@@ -87,9 +87,10 @@ describe('toItemInput', () => {
       tags: ['a', 'b'],
     })
   })
-  test('空の URL・ステータスは null にする', () => {
-    const input = toItemInput({ ...valid, url: ' ', status: '' })
+  test('空の URL・メモ・ステータスは null にする', () => {
+    const input = toItemInput({ ...valid, url: ' ', memo: ' \n ', status: '' })
     expect(input.url).toBeNull()
+    expect(input.memo).toBeNull()
     expect(input.status).toBeNull()
   })
 })
