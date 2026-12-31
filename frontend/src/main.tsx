@@ -10,8 +10,6 @@ const REQUIRED_ENV = [
 
 const root = createRoot(document.getElementById('root')!)
 
-// 環境変数が不足していると supabase クライアントの生成で例外になり画面が真っ白になる。
-// App（supabase を読み込む）は動的 import にして、先に不足を検出して表示する。
 const missing = REQUIRED_ENV.filter((k) => !import.meta.env[k])
 
 if (missing.length > 0) {

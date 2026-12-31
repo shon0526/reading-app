@@ -10,7 +10,6 @@ export interface LoadState<T> {
 
 const SLOW_MS = 5000
 
-/** 非同期データの取得状態（読み込み中・5秒超過・エラー）を管理する */
 export function useLoad<T>(fetcher: () => Promise<T>, deps: unknown[]): LoadState<T> {
   const [data, setData] = useState<T | null>(null)
   const [loading, setLoading] = useState(true)

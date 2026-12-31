@@ -1,4 +1,3 @@
-/** ISO 日時をブラウザのローカル時刻で YYYY/MM/DD にする */
 export function formatDate(iso: string): string {
   const d = new Date(iso)
   const y = d.getFullYear()
@@ -7,7 +6,6 @@ export function formatDate(iso: string): string {
   return `${y}/${m}/${day}`
 }
 
-/** http:// / https:// で始まる URL だけをリンク対象にする */
 export function isSafeUrl(url: string): boolean {
   return /^https?:\/\//i.test(url)
 }

@@ -24,7 +24,6 @@ function toFormValues(item?: Item): ItemFormValues {
   }
 }
 
-/** 登録・編集フォーム（本・サイト共通） */
 export function ItemForm({ type, initial, onSubmit, onCancel }: Props) {
   const [values, setValues] = useState<ItemFormValues>(() => toFormValues(initial))
   const [tagDraft, setTagDraft] = useState('')
@@ -41,7 +40,6 @@ export function ItemForm({ type, initial, onSubmit, onCancel }: Props) {
     if (submitting) return
     setFormError(null)
 
-    // 入力途中のタグも送信内容に含める
     const submitted = { ...values, tags: `${values.tags},${tagDraft}` }
     const found = validateItem(type, submitted)
     setErrors(found)

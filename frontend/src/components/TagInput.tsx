@@ -4,14 +4,11 @@ import styles from './TagInput.module.css'
 
 interface Props {
   id: string
-  /** 確定済みのタグ（「, 」連結） */
   value: string
-  /** 入力中でまだチップになっていない文字列 */
   draft: string
   onChange: (value: string, draft: string) => void
 }
 
-/** タグをチップで表示する入力欄。Enter・「,」「、」で確定する */
 export function TagInput({ id, value, draft, onChange }: Props) {
   const tags = parseTags(value)
 
@@ -19,7 +16,6 @@ export function TagInput({ id, value, draft, onChange }: Props) {
     onChange(formatTags(parseTags(`${value},${text}`)), '')
   }
 
-  /** 区切り文字より前を確定し、後ろは入力中として残す */
   function split(text: string) {
     const parts = text.split(/[,、]/)
     const rest = parts.pop() ?? ''
@@ -28,7 +24,6 @@ export function TagInput({ id, value, draft, onChange }: Props) {
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    // 日本語変換の確定の Enter は無視する（Safari は keyCode 229 で判定）
     if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return
     if (draft.trim() === '') return
     e.preventDefault()
@@ -59,7 +54,6 @@ export function TagInput({ id, value, draft, onChange }: Props) {
         className={styles.input}
         value={draft}
         onChange={(e) => {
-          // 変換中に区切ると IME の入力が壊れるので、確定してから区切る
           if ((e.nativeEvent as InputEvent).isComposing) onChange(value, e.target.value)
           else split(e.target.value)
         }}
