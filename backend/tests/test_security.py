@@ -1,4 +1,3 @@
-"""DB 層のセキュリティテスト（RLS・権限・制約）。"""
 import json
 
 import pytest
@@ -9,7 +8,6 @@ from tests.conftest import USER_A, USER_B
 
 
 def as_user(conn, user_id):
-    """authenticated ロールに切り替え、ユーザーID を設定する。"""
     conn.execute(text("set local role authenticated"))
     conn.execute(
         text("select set_config('request.jwt.claims', :c, true)"),
@@ -29,7 +27,6 @@ def insert_item(conn, **over):
 
 
 def test_user_id_defaults_to_auth_uid(admin_engine):
-    """user_id を省略すると、ログイン中のユーザー ID（auth.uid()）が入ること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         row = insert_item(conn)
@@ -37,7 +34,6 @@ def test_user_id_defaults_to_auth_uid(admin_engine):
 
 
 def test_other_users_items_are_not_listed(admin_engine):
-    """他のユーザーの items は一覧に出ず、自分の items だけが見えること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn, title="Aの本")
@@ -50,7 +46,6 @@ def test_other_users_items_are_not_listed(admin_engine):
 
 
 def test_cannot_update_or_delete_other_users_items(admin_engine):
-    """他のユーザーの items は更新・削除できない（0 件扱い）こと。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
@@ -65,7 +60,6 @@ def test_cannot_update_or_delete_other_users_items(admin_engine):
 
 
 def test_cannot_insert_with_other_users_user_id(admin_engine):
-    """他のユーザーの user_id を指定した登録は RLS で拒否されること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(DBAPIError, match="row-level security"):
@@ -77,7 +71,6 @@ def test_cannot_insert_with_other_users_user_id(admin_engine):
 
 
 def test_cannot_change_user_id_to_other_user(admin_engine):
-    """自分の item の user_id を他のユーザーに書き換えられないこと。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
@@ -91,7 +84,6 @@ def test_cannot_change_user_id_to_other_user(admin_engine):
 
 
 def test_no_items_visible_when_user_not_set(admin_engine):
-    """ユーザー ID（JWT クレーム）が未設定なら、items が 1 件も見えないこと。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn)
@@ -108,7 +100,6 @@ def test_api_role_is_dropped(admin_engine):
 
 
 def test_anon_cannot_access_items(admin_engine):
-    """未ログイン（anon）ロールでは items にアクセスできないこと。"""
     with admin_engine.begin() as conn:
         conn.execute(text("set local role anon"))
         with pytest.raises(ProgrammingError, match="permission denied"):
@@ -124,7 +115,6 @@ def table_privileges(conn, table, role):
 
 
 def test_rls_is_enabled_on_all_public_tables(admin_engine):
-    """Data API に公開される public の全テーブルで RLS が有効なこと。"""
     with admin_engine.connect() as conn:
         assert conn.execute(
             text("select relname from pg_class "
@@ -135,13 +125,11 @@ def test_rls_is_enabled_on_all_public_tables(admin_engine):
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
 def test_api_roles_have_no_privileges_on_alembic_version(admin_engine, role):
-    """Data API のロールは alembic_version に対する権限を持たないこと。"""
     with admin_engine.connect() as conn:
         assert table_privileges(conn, "public.alembic_version", role) == set()
 
 
 def test_authenticated_has_only_crud_on_items(admin_engine):
-    """authenticated の items への権限は CRUD だけで、RLS の効かない TRUNCATE などがないこと。"""
     with admin_engine.connect() as conn:
         assert table_privileges(conn, "public.items", "authenticated") == {
             "SELECT", "INSERT", "UPDATE", "DELETE"}
@@ -149,15 +137,12 @@ def test_authenticated_has_only_crud_on_items(admin_engine):
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
 def test_new_public_tables_are_not_exposed_by_default(admin_engine, role):
-    """public に新しく作った表に、Data API のロールの権限が自動で付かないこと。"""
-    # commit しないので、表は接続を閉じるときにロールバックされる
     with admin_engine.connect() as conn:
         conn.execute(text("create table public.privilege_probe (id int)"))
         assert table_privileges(conn, "public.privilege_probe", role) == set()
 
 
 def test_site_requires_url(admin_engine):
-    """type が site の場合、url が必須であること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError, match="site_requires_url"):
@@ -165,14 +150,12 @@ def test_site_requires_url(admin_engine):
 
 
 def test_book_allows_missing_url(admin_engine):
-    """type が book の場合、url なしでも登録できること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn, type="book", url=None)
 
 
 def test_allows_missing_memo(admin_engine):
-    """memo なし（NULL）でも登録できること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         insert_item(conn, memo=None)
@@ -191,7 +174,6 @@ def test_allows_missing_memo(admin_engine):
     ],
 )
 def test_invalid_values_rejected_by_check_constraint(admin_engine, over):
-    """不正な type・title・memo・url の値が CHECK 制約で拒否されること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
@@ -199,7 +181,6 @@ def test_invalid_values_rejected_by_check_constraint(admin_engine, over):
 
 
 def test_status_only_allows_defined_values(admin_engine):
-    """status には定義済みの値しか入れられないこと。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
@@ -210,7 +191,6 @@ def test_status_only_allows_defined_values(admin_engine):
 
 
 def test_tags_limited_to_10(admin_engine):
-    """tags は 10 個までに制限されていること。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         with pytest.raises(IntegrityError):
@@ -222,7 +202,6 @@ def test_tags_limited_to_10(admin_engine):
 
 
 def test_update_advances_updated_at(admin_engine):
-    """更新すると updated_at が進み、created_at は変わらないこと。"""
     with admin_engine.begin() as conn:
         as_user(conn, USER_A)
         item_id = insert_item(conn).id
