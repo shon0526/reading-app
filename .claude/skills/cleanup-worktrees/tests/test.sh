@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# cleanup-worktrees.sh のテスト。一時ディレクトリのリポジトリだけを使い、gh と claude はスタブにする。
-# 使い方: bash .claude/skills/cleanup-worktrees/tests/test.sh
 set -uo pipefail
 
 export LC_ALL=C
@@ -18,7 +16,6 @@ finish() {
     kill "${sleeper}" 2>/dev/null
     wait "${sleeper}" 2>/dev/null
   fi
-  # テストで書き込み権限を外したディレクトリが残っていても消せるようにする
   find "${root}" -type d ! -perm -u+w -exec chmod u+w {} +
   find "${root}" -depth -delete
 }
@@ -30,7 +27,7 @@ ng() {
   echo "NG   - $1"
   failures=$((failures + 1))
 }
-check() { # 説明 コマンド...
+check() {
   local label=$1
   shift
   if "$@"; then pass "${label}"; else ng "${label}"; fi
@@ -38,8 +35,6 @@ check() { # 説明 コマンド...
 must() {
   "$@" >/dev/null 2>&1 || { echo "準備に失敗: $*" >&2; exit 1; }
 }
-
-# ---- スタブ --------------------------------------------------------------------
 
 export STUB="${root}/stub"
 mkdir -p "${root}/bin" "${STUB}/pr"
@@ -68,8 +63,6 @@ real_git=$(command -v git) || exit 1
 export PATH="${root}/bin:${PATH}"
 echo '[]' >"${STUB}/agents.json"
 
-# ---- リポジトリ ----------------------------------------------------------------
-
 repo="${root}/リポジトリ main"
 wts="${root}/work trees 作業"
 
@@ -81,7 +74,6 @@ new_repo() {
   must git -C "${repo}" commit -qm base
 }
 
-# add_wt 名前: ブランチ feature/名前(空白は - に置換)の worktree を作り、1コミット積む
 branch_of() { echo "feature/${1// /-}"; }
 add_wt() {
   must git -C "${repo}" worktree add -q -b "$(branch_of "$1")" "${wts}/$1"
@@ -92,7 +84,6 @@ add_wt() {
 
 head_of() { git -C "${wts}/$1" rev-parse HEAD; }
 
-# set_pr ブランチ 状態 oid [番号] [fork]
 set_pr() {
   printf '[{"number":%s,"state":"%s","headRefOid":"%s","isCrossRepository":%s}]\n' \
     "${4:-1}" "$2" "$3" "${5:-false}" >"${STUB}/pr/${1//\//_}"
@@ -110,7 +101,6 @@ run() {
   rc=$?
 }
 
-# 状態 名前 理由の一部
 expect() {
   local line
   line=$(printf '%s\n' "${out}" | grep -F "/$2 — ")
@@ -126,8 +116,6 @@ gone() { [ ! -e "${wts}/$1" ]; }
 has_branch() { git -C "${repo}" show-ref --verify -q "refs/heads/$1"; }
 no_branch() { ! has_branch "$1"; }
 
-# ---- 判定と削除 ----------------------------------------------------------------
-
 new_repo
 
 merged_wt "削除できる wt"
@@ -138,7 +126,6 @@ mkdir -p "${wts}/削除できる wt/node_modules/pkg/node_modules/dep/__pycache_
 echo 1 >"${wts}/削除できる wt/node_modules/pkg/node_modules/dep/__pycache__/a.pyc"
 echo 1 >"${wts}/削除できる wt/node_modules/z.js"
 
-# HEAD が PR の head の祖先
 add_wt behind
 echo more >>"${wts}/behind/behind.txt"
 must git -C "${wts}/behind" commit -qam more
@@ -193,11 +180,8 @@ must git -C "${wts}/submodule" -c protocol.file.allow=always submodule add -q "$
 must git -C "${wts}/submodule" commit -qm submodule
 set_pr feature/submodule MERGED "$(head_of submodule)"
 
-# 未追跡ファイルを隠す設定があっても検出できること
 must git -C "${repo}" config status.showUntrackedFiles no
 
-# session-2 のセッションが session(前方一致の別名)に影響しないこと、
-# 存在しない cwd が無視されること、シンボリックリンク経由の cwd が解決されること
 ln -s "${wts}/symlink session" "${root}/link"
 jq -n --arg a "${wts}/in-session" --arg b "${root}/link/not yet" \
   --arg c "${wts}/session-2" --arg d "${root}/gone/dir" \
@@ -289,7 +273,6 @@ expect REMOVED with-branch "ブランチも削除しました"
 check "ブランチが消えた" no_branch feature/with-branch
 
 merged_wt moved
-# --apply の途中(削除より前)で HEAD が進んだ場合
 cat >"${STUB}/claude-hook" <<EOF
 git -C "${wts}/moved" commit -q --allow-empty -m late
 EOF
@@ -299,7 +282,6 @@ check "HEAD が動いた worktree は残る" exists moved
 check "HEAD が動いたブランチは残る" has_branch feature/moved
 rm "${STUB}/claude-hook"
 
-# 最後の再確認の後(削除の実行中)に HEAD が進んでも、ブランチは消さない
 merged_wt moved-late
 cat >"${root}/bin/git" <<EOF
 #!/usr/bin/env bash
@@ -315,12 +297,8 @@ hash -r
 expect ERROR moved-late "ブランチ feature/moved-late は削除していません"
 check "削除中に HEAD が動いたブランチは残る" has_branch feature/moved-late
 
-# ---- 判定中や削除の直前の状態変化 ----------------------------------------------
-
-# 1回だけ実行される claude スタブのフックを置く
-# shellcheck disable=SC2016  # $STUB はフックの実行時に展開する
+# shellcheck disable=SC2016
 set_hook() { printf 'rm "$STUB/claude-hook"\n%s\n' "$1" >"${STUB}/claude-hook"; }
-# 変化の種類ごとに、worktree $2 へ加える操作を出力する
 change_of() {
   local q="git -C \"${wts}/$2\""
   case $1 in
@@ -340,7 +318,6 @@ fresh_repo() {
   new_repo
 }
 
-# a の判定中に、後で判定する b の状態が変わる
 for change in detach:"detached HEAD" commit:"マージ後の追加コミット" \
   switch:"マージ済みの PR がありません" lock:"ロックされています"; do
   kind=${change%%:*}
@@ -354,7 +331,6 @@ for change in detach:"detached HEAD" commit:"マージ後の追加コミット" 
   check "他の worktree の ${kind}: b は残る" exists b
 done
 
-# 判定中の worktree 自身の状態が変わる
 for change in detach:"detached HEAD" commit:"HEAD が変わりました" \
   switch:"ブランチが切り替わりました" lock:"ロックされました" edit:"未コミット"; do
   kind=${change%%:*}
@@ -366,8 +342,6 @@ for change in detach:"detached HEAD" commit:"HEAD が変わりました" \
   check "自身の ${kind}: worktree が残る" exists a
   check "自身の ${kind}: ブランチが残る" has_branch feature/a
 done
-
-# ---- 削除が途中で失敗する条件 --------------------------------------------------
 
 registered() { git -C "${repo}" worktree list --porcelain | grep -qxF "worktree ${wts}/$1"; }
 
@@ -387,7 +361,6 @@ else
   check "書き込み不可: 登録が残る" registered a
   must chmod 755 "${wts}/a/node_modules/x"
 
-  # 判定の後で削除できなくなった場合
   set_hook "chmod 555 \"${wts}/a/node_modules/x\""
   run --apply
   expect ERROR a "部分的に削除され、登録が外れた可能性があります"

@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// Usage: node scripts/drive.mjs <journey>
-// Journeys: login-guard | login-failure | login-success | logout
-// Drives the real frontend (http://localhost:5173) in system Chrome through real Supabase Auth.
-// Evidence (screenshot + aria snapshot + JSON of observations) -> artifacts/<journey>/
 import { chromium } from 'playwright-core'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -67,7 +63,6 @@ async function loginSuccess() {
   expect('logout button visible', await page.getByRole('button', { name: 'ログアウト' }).isVisible())
   const token = await page.evaluate(() => Object.keys(localStorage).find((k) => k.includes('auth-token')))
   expect('Supabase session stored in browser', !!token)
-  // The list page calls GET /api/books with Authorization; record what the backend answered.
   await page.waitForResponse((r) => r.url().includes('/api/books'), { timeout: 10000 }).catch(() => {})
   await page.getByRole('link', { name: 'サイト' }).click()
   await page.getByRole('heading', { name: 'サイト一覧' }).waitFor()

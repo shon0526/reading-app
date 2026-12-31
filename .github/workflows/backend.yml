@@ -1,7 +1,6 @@
 name: Backend CI
 
 on:
-  # backend は必須チェックなので paths で絞らない（結果が報告されない PR はマージできなくなる）
   pull_request:
   push:
     branches: [main]
@@ -37,7 +36,6 @@ jobs:
 
   backend:
     needs: backend-changes
-    # 判定ジョブが失敗したときはスキップせず実行する
     if: ${{ !cancelled() && needs.backend-changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -55,7 +53,6 @@ jobs:
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: 3.6.0
-      # テストは auth（gotrue）と Data API（kong・postgrest）を使うため、それ以外を除く
       - name: Start Supabase
         working-directory: .
         run: >-

@@ -1,7 +1,6 @@
 name: Frontend CI
 
 on:
-  # frontend は必須チェックなので paths で絞らない（結果が報告されない PR はマージできなくなる）
   pull_request:
   push:
     branches: [main]
@@ -37,7 +36,6 @@ jobs:
 
   frontend:
     needs: frontend-changes
-    # 判定ジョブが失敗したときはスキップせず実行する
     if: ${{ !cancelled() && needs.frontend-changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -14,7 +14,6 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
     ignore:
-      # Node 24 ランタイムに合わせるため major は上げない
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
@@ -30,7 +29,6 @@ updates:
     groups:
       minor-and-patch:
         patterns: ["*"]
-        # 0.x 系は minor でも互換性が壊れうるので、個別の PR にする
         exclude-patterns: ["fastapi", "uvicorn"]
         update-types: ["minor", "patch"]
 
@@ -48,7 +46,6 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # ローカル検証用スキルの依存。本番に載らないので月 1 回でよい
   - package-ecosystem: "npm"
     directories:
       - "/.claude/skills/verify-input-contract"
