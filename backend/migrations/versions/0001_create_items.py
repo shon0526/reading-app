@@ -94,7 +94,6 @@ def upgrade() -> None:
     op.execute("revoke all on public.items from anon")
     op.execute("grant select, insert, update, delete on public.items to authenticated")
 
-    # パスワードは別途手作業で設定する（マイグレーションには書かない）
     op.execute("""
         do $$
         begin
@@ -109,7 +108,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("revoke authenticated from reading_app_api")
-    # ロール自体は他の DB 権限を持つ可能性があるため削除しない
     op.execute("drop policy items_delete_own on public.items")
     op.execute("drop policy items_update_own on public.items")
     op.execute("drop policy items_insert_own on public.items")

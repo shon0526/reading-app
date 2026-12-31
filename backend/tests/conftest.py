@@ -18,11 +18,9 @@ USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
 @pytest.fixture(scope="session")
 def admin_engine():
-    """postgres ロール（マイグレーション・テストデータ準備用）。"""
     url = os.environ["TEST_DATABASE_URL"]
     if make_url(url).host not in ("127.0.0.1", "localhost"):
         pytest.exit("TEST_DATABASE_URL はローカルの DB だけを指定できます", returncode=1)
-    # マイグレーションは MIGRATION_DATABASE_URL を見るため、テスト用 DB に向ける
     os.environ["MIGRATION_DATABASE_URL"] = url
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     command.upgrade(cfg, "head")
