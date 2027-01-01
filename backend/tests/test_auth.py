@@ -200,6 +200,16 @@ def test_jwks_failure_on_refetch_is_503(endpoint, response):
     assert_503(get_me(client, make_token(kid="rotated")))
 
 
+def test_jwks_failure_logs_only_exception_type(client, endpoint, caplog):
+    endpoint.response = URLError("internal-detail")
+    token = make_token()
+    assert_503(get_me(client, token))
+    assert [(r.name, r.levelname) for r in caplog.records] == [("app.auth", "WARNING")]
+    assert "PyJWKClientConnectionError" in caplog.text
+    assert "internal-detail" not in caplog.text
+    assert token not in caplog.text
+
+
 def test_jwks_client_uses_supabase_url(monkeypatch):
     settings = Settings(_env_file=None, supabase_url="https://x.supabase.co/")
     monkeypatch.setattr(auth, "get_settings", lambda: settings)

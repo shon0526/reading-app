@@ -1,3 +1,4 @@
+import logging
 import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -13,6 +14,8 @@ from app.config import get_settings
 ALGORITHMS = ["ES256", "RS256"]
 SERVICE_UNAVAILABLE_MESSAGE = "サーバーに接続できません。時間をおいてもう一度お試しください"
 _UNKNOWN_KID_ERROR = "Unable to find a signing key that matches"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,7 @@ def get_current_user(
     except Exception as e:
         if isinstance(e, PyJWKClientError) and str(e).startswith(_UNKNOWN_KID_ERROR):
             raise _unauthorized() from None
+        logger.warning("公開鍵の取得に失敗しました: %s", type(e).__name__)
         raise HTTPException(503, SERVICE_UNAVAILABLE_MESSAGE) from None
 
     try:
