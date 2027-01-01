@@ -9,6 +9,7 @@ const URL_MAX = 2048
 const MEMO_MAX = 10000
 const TAG_MAX_LENGTH = 30
 const TAG_MAX_COUNT = 10
+// DB に保存できない文字 (NUL とペアのないサロゲート)。u フラグにより絵文字は該当しない
 const UNSTORABLE = /[\0\uD800-\uDFFF]/u
 const UNSTORABLE_MESSAGE = '使用できない文字が含まれています'
 

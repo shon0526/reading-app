@@ -15,6 +15,7 @@ MEMO_MAX = 10000
 TAG_MAX_LENGTH = 30
 TAG_MAX_COUNT = 10
 
+# JavaScript の trim() が削除する空白文字。フロントと API で前後の空白の扱いをそろえる
 _JS_WHITESPACE = (
     "\t\n\v\f\r \u00a0\u1680"
     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
