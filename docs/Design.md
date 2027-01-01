@@ -582,6 +582,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 
 - `VITE_*` の値はビルド時にコードへ埋め込まれる。Worker の実行時の変数（Variables and Secrets）に設定してもフロントには反映されないため、必ずビルド変数に設定する
 - `wrangler` は `devDependencies` に追加し、バージョンを `package-lock.json` で固定する
+- `miniflare`（`wrangler` の依存）が脆弱性のある `ws` 8.23.1 に固定しているため、`package.json` の `overrides` で 8.23.4 以上に上書きしている。`miniflare` が 8.23.4 以上に依存するようになったら削除する
 
 ### 11.2 バックエンド（Render）
 
