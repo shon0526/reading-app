@@ -1,8 +1,8 @@
 # 認証・権限の現状
 
-本書は、リポジトリの**現時点（`feature/backend-db` ブランチ）の実装**をもとに、認証（ログイン）と権限（誰が何にアクセスできるか）の仕組みをまとめたものである。設計の全体像は [設計書](./Design.md) の 3 章・5 章を参照。
+本書は、リポジトリの**現時点の実装**をもとに、認証（ログイン）と権限（誰が何にアクセスできるか）の仕組みをまとめたものである。設計の全体像は [設計書](./Design.md) の 3 章・5 章を参照。
 
-> 凡例：✅ 実装済み ／ 🚧 未実装（設計書で方針のみ決定）
+> 凡例：✅ 実装済み
 
 ## 1. 全体像
 
@@ -15,7 +15,7 @@
   │ ② Authorization: Bearer <JWT> を付けて API 呼び出し
   ▼
 [FastAPI バックエンド]
-  │ ③ JWKS（公開鍵）で JWT を検証し、sub（ユーザーID）を取り出す 🚧
+  │ ③ JWKS（公開鍵）で JWT を検証し、sub（ユーザーID）を取り出す ✅（app/auth.py）
   │ ④ publishable key ＋ ユーザーの JWT で Data API を呼ぶ ✅（app/supabase.py）
   ▼
 [Supabase Data API（PostgREST）] ── JWT を検証し、authenticated ロールと auth.uid() を設定
@@ -27,7 +27,7 @@
 | 層 | 役割 | 状態 |
 | --- | --- | --- |
 | フロントエンド | ログイン・セッション管理、未ログイン時のリダイレクト、トークン付与 | ✅ |
-| バックエンド（認証） | JWT 検証（`app/auth.py`） | 🚧 |
+| バックエンド（認証） | JWT 検証（`app/auth.py`） | ✅ |
 | バックエンド（Data API） | ユーザーの JWT 付きクライアント（`app/supabase.py`） | ✅ |
 | バックエンド（CORS） | 許可オリジンの制限 | ✅ |
 | DB | テーブル権限・RLS | ✅（マイグレーション＋テスト） |
@@ -78,17 +78,23 @@
 
 ## 3. バックエンドの認証
 
-### 3.1 JWT 検証（`backend/app/auth.py`）🚧 未実装
+### 3.1 JWT 検証（`backend/app/auth.py`）✅
 
-設計書 5.2 の方針：
-
-- JWKS URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`（`PyJWKClient` でキャッシュ）
-- 検証項目：署名（ES256 / RS256）、`exp`、`aud = "authenticated"`、`sub` が UUID 形式
-- ヘッダーなし → 401「認証が必要です」、検証失敗 → 401「認証情報が無効です」
-- 依存関数 `get_current_user` が `CurrentUser(id)` を返す
+- JWKS URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`（`PyJWKClient` でキャッシュ。取得のタイムアウトは 5 秒）
+- ヘッダーの `alg` が ES256 / RS256 でない、または `kid` がないトークンは、公開鍵を取りに行かずに拒否する
+- 検証項目：署名（ES256 / RS256）、`exp`（必須、時計のずれは 10 秒まで許容）、`aud = "authenticated"`、`sub`（必須、UUID 形式）
+- 依存関数 `get_current_user` が `CurrentUser(id, access_token)` を返す。`access_token` は Data API の呼び出しに使い、`repr` には出さない
 - Supabase プロジェクトは非対称鍵（Signing Keys）を有効にしておく必要がある（HS256 共有シークレットは使わない）
 
-現状、`backend/app/` には `config.py`・`main.py`・`routers/`（空）のみがあり、公開エンドポイントは認証不要の `GET /api/health` だけ。
+| 状況 | 応答 |
+| --- | --- |
+| ヘッダーなし、Bearer 形式でない | 401「認証が必要です」 |
+| 検証失敗、公開鍵の一覧にない `kid` | 401「認証情報が無効です」 |
+| 公開鍵を取得・解析できない | 503「サーバーに接続できません。時間をおいてもう一度お試しください」（ログには例外の種類だけを出す） |
+
+401 はトークン自体に問題があるときだけ返す。フロントは 401 でログアウトするため（2.5）、公開鍵を取得できないだけの場合は 503 にする。
+
+items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）を実装済みで、どちらも `get_current_user` を必須にしている。`repository.py` では RLS に加えて `user_id` と `type` でも絞り込む。認証不要のエンドポイントは `GET /api/health` だけ。API の仕様は [api設計書](./api.md) を参照。
 
 ### 3.2 Data API クライアント（`backend/app/supabase.py`）✅
 
@@ -160,6 +166,40 @@
 | `test_publishable_key_alone_cannot_read_tables` | JWT なし（publishable key だけ）では `items` も `alembic_version` も 401 |
 | `test_forged_token_is_rejected` | 署名を改ざんした JWT は 401 |
 
+### 4.4 API の認証テスト
+
+`backend/tests/test_auth.py`（テスト用の鍵ペアを使い、公開鍵の取得は差し替える）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_valid_token_returns_user` | ES256 / RS256 の正しいトークンで `CurrentUser` を返す |
+| `test_id_is_normalized_uuid` | `sub` を正規化した UUID にする |
+| `test_repr_does_not_contain_token` | `CurrentUser` の `repr` にトークンが出ない |
+| `test_allows_small_clock_skew` | 数秒の時計のずれは許容する |
+| `test_keys_are_cached` | 公開鍵はキャッシュし、毎回取得しない |
+| `test_missing_bearer_credentials` | Bearer のトークンがなければ 401「認証が必要です」 |
+| `test_rejected_without_fetching_keys` | 壊れたトークン、`kid` なし、HS256、`none` などは鍵を取得せず 401 |
+| `test_invalid_token` | 期限切れ、`exp`・`sub` なし、`aud` 違い、鍵違い、未知の `kid` などは 401 |
+| `test_unknown_kid_after_refetch` | 未知の `kid` は鍵を取り直しても 401 |
+| `test_jwks_failure_is_503` | 公開鍵の取得・解析に失敗したら 503 |
+| `test_jwks_failure_on_refetch_is_503` | 鍵の取り直しに失敗したら 503 |
+| `test_jwks_failure_logs_only_exception_type` | ログに例外の詳細やトークンを出さない |
+| `test_jwks_client_uses_supabase_url` | JWKS の URL を `SUPABASE_URL` から作る |
+
+`backend/tests/test_items_api.py`（ローカル Supabase の本物のトークンと DB を使う）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_create_and_get` | 登録して取得でき、`user_id` と `type` が正しく保存される |
+| `test_get_not_found` | 存在しない ID、他ユーザー、種別違いは 404 |
+| `test_get_with_invalid_id` | UUID でない ID は 422 |
+| `test_invalid_input` | `user_id` などの指定や不正な入力は 422 で、保存されない |
+| `test_unauthorized` | トークンなし・署名を改ざんしたトークンは 401 |
+| `test_data_api_4xx_is_500` | Data API の 4xx は 500（401 にしない） |
+| `test_data_api_unavailable_is_503` | Data API への接続失敗・5xx は 503 |
+| `test_broken_success_body_is_500` | 成功応答を読み取れなければ 500 |
+| `test_unexpected_exception_is_500` | 想定外の例外は 500。応答とログに内部情報を出さない |
+
 ## 5. Supabase Auth の設定
 
 ### 5.1 ローカル（`supabase/config.toml`）
@@ -193,7 +233,6 @@
 
 ## 7. 未対応・注意点
 
-- **バックエンドの JWT 検証（`app/auth.py`）が未実装**。items API（`/api/books`, `/api/sites`）もまだないため、現時点でフロントから API を呼んでも動作しない
-- 上記に対応するテスト（`test_auth.py`, `test_items_api.py`）も未作成
+- items API の一覧・更新・削除（`GET /api/books|sites`、`PUT`、`DELETE`）は未実装。実装するときも `get_current_user` を必須にする
 - ローカルの `supabase/config.toml` は `enable_signup = true` のまま。本番では管理画面で必ず無効化すること
 - 権限モデルは「ログインユーザー本人の行のみ」の 1 種類で、管理者ロールや共有機能はない

@@ -9,7 +9,7 @@ The surface is a browser: `http://localhost:5173` (Vite) talking to FastAPI on `
 
 ## What exists today (read first)
 
-Backend routers are **not implemented yet**: only `GET /api/health` exists. `GET /api/books|sites` return 404, so list pages show an error banner. Login, logout, route guarding and navigation are real and drivable; item CRUD is not. When you implement a router, add a feature file under `features/` and a journey in `scripts/drive.mjs` in the same PR. Source of truth for intended behaviour: `docs/Design.md`, `docs/auth.md`, `docs/api.md`.
+Books and sites can be **created and viewed**: `POST /api/books|sites` and `GET /api/books|sites/{id}` exist, and the `create-book` / `create-site` journeys drive them. **List, edit and delete are not implemented**: `GET /api/books|sites`, `PUT` and `DELETE` return 405, so list pages show an error banner (`Method Not Allowed`) and saving an edit or deleting shows the same text. When you implement one of them, extend the feature file under `features/` and add a journey in `scripts/drive.mjs` in the same PR. Source of truth for intended behaviour: `docs/Design.md`, `docs/auth.md`, `docs/api.md`.
 
 ## Launch
 
@@ -35,7 +35,7 @@ Run it first whenever a journey misbehaves. It checks Supabase Auth, that `publi
 
 ```bash
 cd .claude/skills/verify-reading-app
-node scripts/drive.mjs <journey>    # login-guard | login-failure | login-success | logout
+node scripts/drive.mjs <journey>    # login-guard | login-failure | login-success | logout | create-book | create-site
 ```
 
 Uses system Google Chrome (`channel: 'chrome'`, no browser download), headless, one fresh context per run. Selectors are Japanese UI labels and ARIA roles: `メールアドレス`, `パスワード`, button `ログイン`, button `ログアウト`, `role=alert`, headings `本一覧` / `サイト一覧`. Add journeys by adding a function and an entry in the `journeys` map; keep stable handles, no coordinates.
@@ -44,7 +44,7 @@ Exit code is 0 only if every check passed. Per-feature recipes and expected end 
 
 ## Evidence
 
-Each run writes `artifacts/<journey>/`: `final.png`, `final.aria.txt`, `result.json` (checks with pass/fail, final URL, every `/api/*` and `/auth/v1/*` response status). A proof must show the real user path (typing into the form, not setting localStorage), the action and the resulting state, and side effects: for login, the `POST /auth/v1/token` status in `result.json` and the session key in the browser; for item writes (when routers exist), also `psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -c 'select ... from public.items'` as `postgres`. Never mock Supabase; it is local and real.
+Each run writes `artifacts/<journey>/`: `final.png`, `final.aria.txt`, `result.json` (checks with pass/fail, final URL, every `/api/*` and `/auth/v1/*` response status). A proof must show the real user path (typing into the form, not setting localStorage), the action and the resulting state, and side effects: for login, the `POST /auth/v1/token` status in `result.json` and the session key in the browser; for item writes, also the row in `public.items`, read with `psql postgresql://postgres:postgres@127.0.0.1:54322/postgres` as `postgres` (the create journeys do this and record it in `result.json`). Never mock Supabase; it is local and real.
 
 `artifacts/` is gitignored and survives cleanup. Attach or quote the `result.json` lines you rely on.
 
