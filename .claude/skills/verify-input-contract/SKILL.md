@@ -20,7 +20,7 @@ Formally: for every `type` in {book, site} and every `ItemFormValues v` with `va
 ## Run it
 
 ```bash
-.claude/skills/verify-input-contract/scripts/run.sh            # default 400 runs per pass, ~10 s
+.claude/skills/verify-input-contract/scripts/run.sh            # default 400 runs, ~10 s
 .claude/skills/verify-input-contract/scripts/run.sh --runs 5000 --seed 1   # deeper / different seed
 .claude/skills/verify-input-contract/scripts/changed.sh        # did covered code change since the sync commit?
 ```
@@ -31,26 +31,15 @@ Exit code: `0` gate passed, `1` gate failed, `2` infrastructure problem (not a f
 
 ## Reading the result
 
-`run.sh` runs two passes:
+A failure is a new finding or a regression: read the shrunk counterexample, it is the smallest form input the database refused, and `DB said` is Postgres's own reason (`CheckViolation ... items_title_check` names the constraint).
 
-- **gate** excludes NUL and lone surrogates (open findings below). It must pass. A failure here is a new finding or a regression: read the shrunk counterexample, it is the smallest form input the database refused, and `DB said` is Postgres's own reason (`CheckViolation ... items_title_check` names the constraint).
-- **full** excludes nothing. While F1/F2 are open it fails; confirm the counterexample is F1 or F2. If it passes, the findings are fixed: delete the exclusions in `run.sh` and the findings from this file.
-
-A failure is a real bug unless the property itself is wrong. Decide: (1) is the new validation rule intended? Then the constraint or the migration must change too (new Alembic revision, never edit `0001`). (2) Did a database rule intentionally get stricter or looser? Then change `validation.ts`. (3) Is the generator producing something no browser form can emit? Then say why in this file before narrowing it. Do not widen the gate's exclusions to make a failure go away.
-
-## Open findings (the current code breaks the property)
-
-**F1. NUL character.** Smallest case: title `"\u0000"` (book, everything else minimal). The form accepts it (`"\u0000".trim()` is non-empty). Postgres `text` cannot hold NUL; psycopg raises `DataError: PostgreSQL text fields cannot contain NUL (0x00) bytes`. pydantic accepts `"a\u0000b"` in JSON (checked with `TypeAdapter(str).validate_json`), so once the routers exist this is an HTTP 500, not a 422. Applies to title, url, memo and tags. Fix options: reject `\u0000` in `validateItem` and in the backend schema.
-
-**F2. Lone UTF-16 surrogate.** Smallest case: tags `"\ud800"`. The form accepts it; psycopg raises `UnicodeEncodeError ... surrogates not allowed`. In the real request path pydantic's JSON parser rejects `"\ud800"` first (`Invalid JSON: unexpected end of hex escape`), so the user would get a 422 with an unhelpful message rather than a 500. Not yet confirmed over HTTP because `backend/app/routers/` is empty.
-
-Neither finding has been fixed in product code; this skill only reports.
+A failure is a real bug unless the property itself is wrong. Decide: (1) is the new validation rule intended? Then the constraint or the migration must change too (new Alembic revision, never edit `0001`). (2) Did a database rule intentionally get stricter or looser? Then change `validation.ts`. (3) Is the generator producing something no browser form can emit? Then say why in this file before narrowing it. Do not narrow the generators to make a failure go away.
 
 ## What is verified, and what is not
 
-Verified, by sampling (seed `20261209`, 400 runs per pass by default; about 100 accepted inputs per pass): the CHECK constraints `items_type_check`, `items_title_check`, `items_url_check`, `items_memo_check`, `items_status_check`, `items_tags_check`, `site_requires_url`, the `NOT NULL` columns, and the RLS insert policy and `auth.uid()` default, against the form's own acceptance.
+Verified, by sampling (seed `20261209`, 400 runs by default; about 100 accepted inputs): the CHECK constraints `items_type_check`, `items_title_check`, `items_url_check`, `items_memo_check`, `items_status_check`, `items_tags_check`, `site_requires_url`, the `NOT NULL` columns, and the RLS insert policy and `auth.uid()` default, against the form's own acceptance.
 
-Not verified: the reverse direction (inputs the form rejects but the database would accept; harmless), update paths (same constraints, not exercised), per-tag length and tag format (the database has no constraint, so the form's 30-character rule is unchecked), the HTTP layer and pydantic schemas (not written yet), duplicates of tags, and the database's rejection of `anon`. A pass covers generated inputs, not all inputs; raise `--runs` before trusting a change to limits.
+Not verified: the reverse direction (inputs the form rejects but the database would accept; harmless), update paths (same constraints, not exercised), per-tag length and tag format (the database has no constraint, so the form's 30-character rule is unchecked), the HTTP layer and the pydantic schemas (this harness inserts directly; `backend/tests/test_schemas.py` and `test_items_api.py` cover them), duplicates of tags, and the database's rejection of `anon`. A pass covers generated inputs, not all inputs; raise `--runs` before trusting a change to limits.
 
 ## Coverage record
 
@@ -63,9 +52,9 @@ Files and symbols this verification describes:
 - `backend/migrations/versions/0004_make_memo_nullable.py`: `memo` is nullable (a blank memo is sent as `null`)
 - Harness: `scripts/check.ts` (generators + property), `scripts/db_bridge.py` (insert as the backend would)
 
-Sync commit: `885d6c0`
+Sync commit: `9962df8`
 
-`scripts/changed.sh` prints what changed in those files since the sync commit. When it reports changes, re-read the diff, update the generators or the property if the contract moved (a new field needs a generator in `check.ts` and a column in `db_bridge.py`), run `run.sh`, and only then move the sync commit above to the commit you checked. Never move it without running the check. When the routers land, add them to this record and extend `db_bridge.py` to go through HTTP.
+`scripts/changed.sh` prints what changed in those files since the sync commit. When it reports changes, re-read the diff, update the generators or the property if the contract moved (a new field needs a generator in `check.ts` and a column in `db_bridge.py`), run `run.sh`, and only then move the sync commit above to the commit you checked. Never move it without running the check. The inserts bypass the API; to cover `backend/app/` too, extend `db_bridge.py` to go through HTTP and add those files to this record.
 
 ## Proven to catch breaks
 

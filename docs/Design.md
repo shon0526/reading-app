@@ -154,7 +154,7 @@ def rest_client(access_token: str) -> httpx.Client:
 | 送られてきた値で `id` / `user_id` / `type` / 日時を書き換えられる（マスアサインメント） | 入力用 Pydantic モデルにはこれらの項目を持たせない。`extra="forbid"` で想定外の項目はエラーにする。`user_id` は JWT から、`type` はエンドポイントから設定する |
 | DB 接続情報の漏えい | Render には DB の接続文字列を置かない（publishable key は公開前提の値）。`MIGRATION_DATABASE_URL` は手元の `.env*` にだけ置き、`.env*` は Git 管理外 |
 | 通信の盗聴 | Data API・API とも HTTPS のみ。マイグレーションの DB 接続は `sslmode=require` |
-| エラーメッセージからの内部情報漏えい | Data API のエラーなど想定外の例外は 500 と定型文だけを返す。ログにトークンや接続文字列を出さない |
+| エラーメッセージからの内部情報漏えい | Data API のエラーや想定外の例外は、500（接続失敗・5xx は 503）と定型文だけを返す。ログにトークンや接続文字列を出さない |
 | トークンの偽造・期限切れトークンの利用 | JWKS で署名・有効期限・`aud` を検証する |
 | 他ドメインからの API 呼び出し | CORS で Cloudflare Workers（フロントエンド）のオリジンだけを許可する |
 | 依存ライブラリの脆弱性 | `uv.lock` でバージョンを固定し、Dependabot（`.github/dependabot.yml`）の PR で更新し、手元で動作確認してからマージする。`pip-audit` で既知の脆弱性を確認する |
@@ -266,7 +266,10 @@ grant select, insert, update, delete on public.items to authenticated;
 - JWKS の URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`
 - 検証内容：署名（ES256 / RS256）、有効期限（`exp`）、`aud = "authenticated"`、`sub` が UUID 形式であること
 - 公開鍵は PyJWT の `PyJWKClient` でキャッシュし、リクエストごとに取得しない
+- `exp` と `sub` は必須。時計のずれは 10 秒（`leeway`）まで許容する
 - `Authorization` ヘッダーがない、または検証に失敗した場合は 401 を返す
+- 公開鍵を取得できず検証できない場合は、401 ではなく 503 を返す（フロントは 401 でログアウトするため）。トークンの `kid` が公開鍵の一覧にない場合は 401
+- `CurrentUser` は、Data API の呼び出しに使う `access_token` も持つ（`repr` には出さない）
 - Supabase プロジェクトが旧方式（HS256 の共有シークレット）の場合は、管理画面の **JWT Keys** から非対称鍵（Signing Keys）に移行してから使う
 
 ```python
@@ -274,18 +277,27 @@ grant select, insert, update, delete on public.items to authenticated;
 @dataclass(frozen=True)
 class CurrentUser:
     id: str
+    access_token: str = field(repr=False)
 
-def get_current_user(cred = Depends(HTTPBearer(auto_error=False))) -> CurrentUser:
+def get_current_user(cred = Depends(HTTPBearer(auto_error=False)),
+                     jwks = Depends(get_jwks_client)) -> CurrentUser:
     if cred is None:
-        raise HTTPException(401, "認証が必要です")
+        raise _unauthorized("認証が必要です")
+    # ヘッダーが読めない、alg が ES256 / RS256 でない、kid がない場合は、鍵を取りに行かず 401
+    header = jwt.get_unverified_header(cred.credentials)
+    ...
     try:
-        key = jwks_client.get_signing_key_from_jwt(cred.credentials)
-        payload = jwt.decode(cred.credentials, key.key,
-                             algorithms=["ES256", "RS256"], audience="authenticated")
+        key = jwks.get_signing_key(header["kid"])
+    except Exception:
+        ...  # 一覧にない kid は 401、それ以外（取得・解析の失敗）は 503
+    try:
+        payload = jwt.decode(cred.credentials, key, algorithms=["ES256", "RS256"],
+                             audience="authenticated", leeway=10,
+                             options={"require": ["exp", "sub"]})
         user_id = str(uuid.UUID(payload["sub"]))
-    except (jwt.PyJWTError, KeyError, ValueError):
-        raise HTTPException(401, "認証情報が無効です")
-    return CurrentUser(id=user_id)
+    except (jwt.PyJWTError, ValueError):
+        raise _unauthorized() from None
+    return CurrentUser(id=user_id, access_token=cred.credentials)
 ```
 
 ### 5.3 フロントエンドのセッション管理
@@ -301,7 +313,7 @@ def get_current_user(cred = Depends(HTTPBearer(auto_error=False))) -> CurrentUse
 
 | ファイル | 役割 |
 | --- | --- |
-| `main.py` | FastAPI アプリ生成、CORS 設定、ルーター登録、例外ハンドラー、`/api/health` |
+| `main.py` | FastAPI アプリ生成、CORS 設定、ルーター登録、例外ハンドラー・ミドルウェア、`/api/health` |
 | `config.py` | 環境変数を読み込む（pydantic-settings） |
 | `auth.py` | JWT 検証、`get_current_user` 依存関数 |
 | `supabase.py` | ユーザーのトークン付き Data API クライアント（`rest_client`） |
@@ -334,13 +346,15 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 
 | 関数 | 処理 |
 | --- | --- |
-| `list_items(token, user_id, type)` | `user_id` と `type` で絞り込み、`created_at desc` で全件取得 |
-| `get_item(token, user_id, type, id)` | 1件取得。なければ `None` |
-| `create_item(token, user_id, type, data)` | insert し、`Prefer: return=representation` で作成した行を返す |
-| `update_item(token, user_id, type, id, data)` | 全項目を置き換えて update。対象がなければ `None` |
-| `delete_item(token, user_id, type, id)` | delete。削除できたら `True` |
+| `list_items(user, type)` | `user_id` と `type` で絞り込み、`created_at desc` で全件取得 |
+| `get_item(user, type, id)` | 1件取得。なければ `None` |
+| `create_item(user, type, data)` | insert し、`Prefer: return=representation` で作成した行を返す |
+| `update_item(user, type, id, data)` | 全項目を置き換えて update。対象がなければ `None` |
+| `delete_item(user, type, id)` | delete。削除できたら `True` |
 
-- すべての関数で `user_id` と `type` を必ず条件に含める（RLS と合わせた二重のチェック）
+- `user` は `CurrentUser`。トークンとユーザー ID はここから取り出す
+- 実装済みは `get_item` と `create_item`。`list_items`・`update_item`・`delete_item` は未実装
+- すべての関数で `user_id` と `type` を必ず条件に含める（作成では送る行に設定する。RLS と合わせた二重のチェック）
 - 引数の `data` は Pydantic モデルで、許可された項目（title, url, memo, status, tags）だけを Data API に送る
 
 ### 6.4 Pydantic モデル（`app/schemas.py`）
@@ -365,6 +379,9 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | status | `want_to_read` / `reading` / `done` / `null` |
 | tags | 各タグの前後空白を除去、空のタグは除外、1タグ30文字以内、重複を除去、最大10個 |
 
+- 「前後の空白」は、フロントの JavaScript の `trim()` と同じ範囲にする（Python の `str.strip()` とは対象の文字が異なる）
+- NUL 文字（`\u0000`）と対になっていないサロゲートは DB に保存できないため、title・url・memo・tags のどれでも拒否する
+
 `url` は `HttpUrl` 型を使わず文字列として扱う（`HttpUrl` は末尾に `/` を付けるなど、入力値を書き換えるため）。
 
 ### 6.5 エンドポイントの処理
@@ -381,6 +398,8 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 
 - `id` は UUID 型でパスから受け取る（形式不正は FastAPI が 422 を返す）
 - 他ユーザーの行は見えないため、存在しない場合と同じく 404 になる
+- 公開鍵の取得失敗や、Data API への接続失敗・5xx は 503（6.7）
+- 実装済みは GET 詳細と POST。詳しい仕様は [api設計書](./api.md)
 
 ### 6.6 CORS
 
@@ -389,8 +408,10 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 
 ### 6.7 エラーハンドリング
 
-- 入力チェックエラーは FastAPI 標準の 422 を返す
-- 想定外の例外（DB エラーを含む）はログを出力し、500 `{ "detail": "サーバーエラーが発生しました" }` を返す（内部情報は返さない）
+- 入力チェックエラーは 422 を返す。`detail` は配列で、各要素は `type`・`loc`・`msg` だけにする（FastAPI 標準の `input` などは返さない）
+- Data API への接続失敗・タイムアウト・5xx は 503 `{ "detail": "サーバーに接続できません。時間をおいてもう一度お試しください" }` を返す
+- Data API の 4xx と想定外の例外はログを出力し、500 `{ "detail": "サーバーエラーが発生しました" }` を返す（内部情報は返さない）
+- 想定外の例外の 500 は、CORS ミドルウェアの内側に置いたミドルウェアで返す（外側で返すと CORS ヘッダーが付かず、ブラウザがレスポンスを読めない）
 - ログにはリクエストのパス・ステータス・エラー種別を出し、`Authorization` ヘッダーや接続文字列は出さない
 
 ## 7. フロントエンド設計
@@ -432,7 +453,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 - 入力項目：タイトル、URL、メモ（テキストエリア）、ステータス（セレクト）、タグ（チップ表示の入力欄）
 - URL のラベルは、本なら「URL（任意）」、サイトなら「URL」とする
 - タグは Enter・「,」「、」で確定してチップになり、× で削除する（`TagInput`）。送信時に入力途中の文字列も含めて配列へ変換する（`lib/tags.ts`）
-- 送信前に要件定義書 4.2 と同じチェックを行い（`lib/validation.ts`）、項目ごとにエラーを表示する。API から 422 が返った場合はフォーム上部にエラーを表示する
+- 送信前に要件定義書 4.2 と同じチェックと、使えない文字（NUL・対になっていないサロゲート）の拒否を行い（`lib/validation.ts`）、項目ごとにエラーを表示する。API から 422 が返った場合はフォーム上部にエラーを表示する
 - 送信中は保存ボタンを無効化し、二重送信を防ぐ
 
 ### 7.4 表示ルール
@@ -516,11 +537,11 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 | 種類 | 対象 | 方法 |
 | --- | --- | --- |
 | 単体 | `schemas.py`（入力チェック） | Pydantic モデルに直接値を渡す。境界値（0 / 1 / 200 / 201 文字など）を網羅する |
-| 単体 | `auth.py`（JWT 検証） | テスト用の鍵ペアでトークンを作り、JWKS クライアントを差し替える。正常・期限切れ・署名不正・aud 不正・ヘッダーなしを確認する |
-| API | `routers` + `repository` | TestClient で CRUD を呼ぶ。`get_current_user` だけを差し替え、DB はローカル Supabase の本物を使う |
+| 単体 | `auth.py`（JWT 検証） | テスト用の鍵ペアでトークンを作り、JWKS クライアントと公開鍵の取得を差し替える。正常・期限切れ・署名不正・aud 不正・ヘッダーなし・公開鍵の取得失敗を確認する |
+| API | `routers` + `repository` | TestClient で API を呼ぶ（現在は登録と詳細取得）。ローカル Supabase に作ったテスト用ユーザーの本物のトークンと DB を使う。Data API の異常系だけは応答を差し替える |
 | セキュリティ | RLS・権限 | 下表のとおり |
 
-セキュリティテスト（`test_security.py`）で確認すること：
+セキュリティテストで確認すること（DB の権限は `test_security.py`、API の 404・422 は `test_items_api.py`）：
 
 - ユーザー A で作ったデータは、ユーザー B の一覧・詳細・更新・削除の対象にならない（404 になる）
 - 本の ID を `/api/sites/{id}` で指定しても取得できない

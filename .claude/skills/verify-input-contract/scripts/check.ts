@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { toItemInput, validateItem } from '../../../../frontend/src/lib/validation'
 import type { ItemFormValues, ItemType } from '../../../../frontend/src/types'
 
@@ -14,12 +14,6 @@ const arg = (name: string, dflt: number) => {
 }
 const RUNS = arg('runs', 400)
 const SEED = arg('seed', 20261209)
-const SKIP_NUL = process.argv.includes('--skip-nul')
-const SKIP_SURROGATES = process.argv.includes('--skip-surrogates')
-const inScope = (v: ItemFormValues) => {
-  const all = `${v.title}${v.url}${v.memo}${v.tags}`
-  return !(SKIP_NUL && all.includes('\u0000')) && !(SKIP_SURROGATES && /[\ud800-\udfff]/.test(all.replace(/[\ud800-\udbff][\udc00-\udfff]/g, '')))
-}
 
 const bridge = spawn('uv', ['run', 'python', join(HERE, 'db_bridge.py')], { cwd: join(REPO, 'backend') })
 const lines = createInterface({ input: bridge.stdout })[Symbol.asyncIterator]()
@@ -84,7 +78,7 @@ let lastReject = ''
 try {
   await fc.assert(
     fc.asyncProperty(itemType, formValues, async (type, values) => {
-      if (!inScope(values) || Object.keys(validateItem(type, values)).length > 0) { skipped++; return }
+      if (Object.keys(validateItem(type, values)).length > 0) { skipped++; return }
       accepted++
       const verdict = await dbAccepts({ type, ...toItemInput(values) })
       if (!verdict.ok) byKind.set(verdict.kind, (byKind.get(verdict.kind) ?? 0) + 1)
@@ -92,7 +86,7 @@ try {
     }),
     { numRuns: RUNS, seed: SEED, verbose: 0 },
   )
-  console.log(`PASS${SKIP_NUL || SKIP_SURROGATES ? ' (SCOPED: ' + [SKIP_NUL && 'NUL excluded', SKIP_SURROGATES && 'lone surrogates excluded'].filter(Boolean).join(', ') + ')' : ''}: ${accepted} form-accepted inputs inserted fine (${skipped} rejected by the form and not tried), seed ${SEED}`)
+  console.log(`PASS: ${accepted} form-accepted inputs inserted fine (${skipped} rejected by the form and not tried), seed ${SEED}`)
   process.exitCode = 0
 } catch (e) {
   if (infra) {
