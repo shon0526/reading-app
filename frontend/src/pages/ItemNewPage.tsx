@@ -9,7 +9,7 @@ export function ItemNewPage({ type }: { type: ItemType }) {
   const base = type === 'book' ? '/books' : '/sites'
 
   return (
-    <main className="page">
+    <main className="page page-centered">
       <div className="card">
         <h1 className="form-title">{TYPE_LABELS[type]}の登録</h1>
         <ItemForm
