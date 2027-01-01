@@ -75,6 +75,48 @@ describe('validateItem', () => {
       expect(validateItem('book', { ...valid, tags }).tags).toBeUndefined()
     })
   })
+  describe('使用できない文字', () => {
+    const message = '使用できない文字が含まれています'
+    const url = 'https://example.com/'
+    const fields = (text: string) => ({
+      title: `a${text}`,
+      url: url + text,
+      memo: `a${text}`,
+      tags: `ok, a${text}`,
+    })
+
+    test.each([
+      ['NUL', '\u0000'],
+      ['上位サロゲートだけ', '\uD800'],
+      ['下位サロゲートだけ', '\uDFFF'],
+    ])('%s は title・url・memo・tags で不可', (_, bad) => {
+      for (const type of ['book', 'site'] as const) {
+        expect(validateItem(type, { ...valid, ...fields(bad) })).toEqual({
+          title: message,
+          url: message,
+          memo: message,
+          tags: message,
+        })
+      }
+    })
+    test('絵文字は可', () => {
+      expect(validateItem('site', { ...valid, ...fields('😀👨‍👩‍👧') })).toEqual({})
+    })
+    test('長さや形式より先に判定する', () => {
+      const errors = validateItem('book', {
+        ...valid,
+        title: '\u0000'.repeat(201),
+        url: 'ftp://\u0000',
+        memo: '\u0000'.repeat(10001),
+        tags: `${'a'.repeat(31)}, \u0000`,
+      })
+      expect(errors).toEqual({ title: message, url: message, memo: message, tags: message })
+    })
+    test('タグの個数超過が先', () => {
+      const tags = `\u0000,${Array.from({ length: 10 }, (_, i) => `t${i}`).join(',')}`
+      expect(validateItem('book', { ...valid, tags }).tags).toBe('タグは10個までです')
+    })
+  })
 })
 
 describe('toItemInput', () => {
