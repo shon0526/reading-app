@@ -119,11 +119,14 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
 | `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | ユーザーの JWT 付きで Data API を呼んだとき |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
+| `reading_app_api` | バックエンドから DB に直接つなぐためのロール（`0005`） | ログインのみ（`NOINHERIT`・`NOBYPASSRLS`）。`authenticated` への切り替えだけができ、表の権限は直接持たない | まだ使っていない（アプリは Data API 経由のまま） |
 
 - **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
 - `alembic_version`（Alembic の管理用）は RLS を有効にしてポリシーを作らず、`anon` と `authenticated` の権限も外す（`0003`）
 - `public` に新しく作る表には、`anon` と `authenticated` の権限が自動では付かない（`0003`）。必要な分だけ `grant` する
-- `downgrade` では `authenticated` の付与を取り消すが、ロール自体は削除しない
+- `reading_app_api` は、`authenticated` に切り替えなければ `items` を読み書きできない（フェイルクローズ）
+- `reading_app_api` のパスワードはマイグレーションに書かず、適用後に環境ごとに設定する（設計書 11.4）
+- `0005` の `downgrade` では、`reading_app_api` をロールごと削除する
 
 ### 4.2 行レベルセキュリティ（RLS）
 
@@ -149,7 +152,9 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した INSERT は RLS 違反 |
 | `test_cannot_change_user_id_to_other_user` | `user_id` を他人に書き換える UPDATE は RLS 違反 |
 | `test_no_items_visible_when_user_not_set` | ロール切り替えのみでユーザーID 未設定なら何も見えない |
-| `test_api_role_is_dropped` | 使わなくなった `reading_app_api` ロールが残っていない |
+| `test_api_role_can_only_login` | `reading_app_api` はログインでき、スーパーユーザー・RLS の回避・権限の継承・ロールや DB の作成はできない |
+| `test_api_role_can_only_switch_to_authenticated` | `reading_app_api` は `authenticated` だけのメンバーで、切り替えるまで権限は使えない |
+| `test_api_role_has_no_direct_table_privileges` | `reading_app_api` は `items` と `alembic_version` の権限を直接持たない |
 | `test_anon_cannot_access_items` | `anon` は permission denied |
 | `test_rls_is_enabled_on_all_public_tables` | `public` の全テーブルで RLS が有効 |
 | `test_api_roles_have_no_privileges_on_alembic_version` | `anon` と `authenticated` は `alembic_version` の権限を持たない |

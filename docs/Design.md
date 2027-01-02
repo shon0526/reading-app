@@ -83,7 +83,8 @@ reading-app/
     │       ├── 0001_create_items.py   # テーブル・RLS・権限
     │       ├── 0002_drop_reading_app_api_role.py  # 使わなくなったロールの削除
     │       ├── 0003_lock_down_public_tables.py  # alembic_version の RLS・既定の権限の見直し
-    │       └── 0004_make_memo_nullable.py  # memo を任意項目にする
+    │       ├── 0004_make_memo_nullable.py  # memo を任意項目にする
+    │       └── 0005_create_reading_app_api_role.py  # DB に直接つなぐためのロールの作成
     ├── app/
     │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
     │   ├── config.py              # 環境変数の読み込み
@@ -122,6 +123,9 @@ reading-app/
 | `postgres` | マイグレーション（Alembic） | 管理者 | 手元の PC のみ |
 | `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の select / insert / update / delete | ユーザーのトークン付きで Data API を呼んだとき |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` の権限なし | publishable key だけで Data API を呼んだとき |
+| `reading_app_api` | バックエンドから DB に直接つなぐためのロール | ログインのみ。`NOINHERIT` のため、`authenticated` の権限は `SET ROLE` するまで使えない | まだ使っていない（アプリは Data API 経由のまま） |
+
+`reading_app_api` は `BYPASSRLS` を持たず、スーパーユーザーでもない。テーブルの権限を直接与えないため、`authenticated` に切り替えなければ `items` を読み書きできない。
 
 ### 3.3 リクエストごとの Data API クライアント
 
@@ -235,6 +239,7 @@ grant select, insert, update, delete on public.items to authenticated;
 - `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
 - ダウングレード（`downgrade`）では上記を逆順に削除する
 - `0001` はバックエンドが DB に直接接続していたころのロール `reading_app_api` も作る。Data API に切り替えたため、`0002` で削除する
+- `0005` で、再び DB に直接つなぐ準備として `reading_app_api` を作り直す。パスワードはマイグレーションに書かず、適用後に設定する（11.4）
 - `0001` では `memo` を `not null` で作る。任意項目にしたため、`0004` で `not null` を外す（上の SQL は適用後の状態）
 - `0003` で、Data API から触れる範囲を必要な分だけに絞る
   - Alembic が `public` に自動で作る `alembic_version` は、RLS を有効にし（ポリシーなし＝全拒否）、`anon` と `authenticated` の権限を外す
@@ -519,6 +524,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 - テスト（`TEST_DATABASE_URL`）はテーブルの中身を書き換えるため、ローカルの Supabase でのみ実行する。ステージング・本番には向けない
 - 接続確認は `cd backend && uv run python scripts/check_db.py`（開発）、`uv run python scripts/check_db.py .env.staging`（ステージング）、`uv run python scripts/check_db.py .env.production`（本番）
 - `.env.staging` と `.env.production` は `.worktreeinclude` の対象外なので、worktree には引き継がれない
+- `reading_app_api` のパスワードは、マイグレーション後に 11.4 の手順で設定する
 
 ## 10. テスト設計（テスト駆動開発）
 
@@ -548,6 +554,7 @@ app.include_router(create_items_router("site"), prefix="/api/sites", tags=["site
 - ユーザーのトークンを付けずに（publishable key だけで）`items` を読むと権限エラーになる（フェイルクローズ）。Data API 経由の確認は `test_supabase_rest.py` で行う
 - `public` の全テーブルで RLS が有効になっている。`alembic_version` は Data API のロールから操作できない
 - `items` の `authenticated` の権限は CRUD だけで、新しく作った表には権限が自動で付かない
+- `reading_app_api` はログインと `authenticated` への切り替えだけができ、`items` と `alembic_version` の権限を直接持たない
 - `set_config` でユーザー B を設定した状態では、ユーザー A の行が見えない（RLS が効いている）
 - リクエストボディに `user_id` / `id` / `type` を含めると 422 になる
 
@@ -627,7 +634,7 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 
 デプロイ手順（初回）：
 
-1. 本番 Supabase を 11.3 のとおり用意する（マイグレーションまで）
+1. 本番 Supabase を 11.3 のとおり用意する（マイグレーションと `reading_app_api` のパスワード設定まで）
 2. `cd backend && uv run python scripts/check_db.py .env.production` で、マイグレーション用 DB と Data API がどちらも OK になることを確認する
 3. Render で Web Service を作り、上表の設定と環境変数を入れてデプロイする
 4. `https://<Render の URL>/api/health` が `{"status":"ok"}` を返すことを確認する
@@ -648,11 +655,36 @@ Supabase のプロジェクトはステージング用と本番用の2つを作�
 | --- | --- |
 | region | Tokyo |
 | マイグレーション | 手元から `uv run --env-file .env.production alembic upgrade head` |
+| `reading_app_api` のパスワード | マイグレーション後に 11.4 の手順で設定 |
 | ユーザー作成 | Authentication → Users → Add user（Auto Confirm User にチェック） |
 | サインアップ無効化 | Authentication → Sign In / Providers → Allow new users to sign up をオフ |
 | JWT 署名鍵 | JWT Keys で非対称鍵（Signing Keys）が有効になっていることを確認 |
 | Data API のキー | Project Settings → API Keys の publishable key を `SUPABASE_PUBLISHABLE_KEY` にする |
 | マイグレーション用の接続文字列 | Connect → Session pooler の接続文字列を `MIGRATION_DATABASE_URL` にする（手元のみ） |
+
+### 11.4 `reading_app_api` のパスワード設定
+
+`0005` を適用した直後の `reading_app_api` にはパスワードがなく、ログインできない。環境（ローカル・ステージング・本番）ごとに別のパスワードを、手元の `psql` から設定する。
+
+1. 十分に長いランダムなパスワードを作り、パスワードマネージャーに保存する（接続文字列にそのまま入れられるよう、英数字だけにする）
+2. `postgres` ロールで接続する。接続文字列は `MIGRATION_DATABASE_URL` と同じ接続先だが、先頭を `postgresql+psycopg://` ではなく `postgresql://` にする。`postgres` のパスワードは接続文字列に書かず、聞かれたら入力する
+
+   ```bash
+   # ローカル
+   psql "postgresql://postgres@127.0.0.1:54322/postgres"
+   # ステージング・本番（Session pooler）
+   psql "postgresql://postgres.<プロジェクトID>@<ホスト>:5432/postgres?sslmode=require"
+   ```
+
+3. `psql` の中で次を実行し、1 のパスワードを2回入力する
+
+   ```
+   \password reading_app_api
+   ```
+
+- `alter role ... password '...'` は使わない。パスワードの平文がコマンドの履歴や DB のログに残ることがある。`\password` は入力を表示せず、暗号化した値だけを DB に送る
+- `0005` を `downgrade` するとロールごと消えるため、もう一度 `upgrade` した後にパスワードを設定し直す
+- アプリはまだこのロールでつながないため、パスワードを Render や `.env*` に置く必要はない
 
 ## 12. 実装順序
 
