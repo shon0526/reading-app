@@ -5,6 +5,10 @@ import httpx
 from dotenv import dotenv_values
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ProgrammingError
+
+API_ROLE = "reading_app_api"
+READ_ITEMS = text("select 1 from public.items limit 0")
 
 
 def check_migration_db(raw_url: str) -> bool:
@@ -19,6 +23,47 @@ def check_migration_db(raw_url: str) -> bool:
         print(f"  NG {type(e).__name__}: {str(e).splitlines()[0]}")
         return False
     print(f"  OK ({user})")
+    return True
+
+
+def check_api_db(raw_url: str) -> bool:
+    try:
+        url = make_url(raw_url)
+    except Exception:
+        url = None
+    # パスワードの @ を URL エンコードし忘れると、残りがホスト名やポートとして読まれる
+    if url is None or "@" in (url.host or ""):
+        print("DATABASE_URL:")
+        print("  NG 接続文字列を読み取れない（パスワードの記号は URL エンコードする）")
+        return False
+    print(f"DATABASE_URL: {url.username}@{url.host}:{url.port}/{url.database}")
+    if (url.username or "").split(".")[0] != API_ROLE:
+        print(f"  NG ユーザーが {API_ROLE} ではない")
+        return False
+    try:
+        engine = create_engine(url, connect_args={"connect_timeout": 10})
+        with engine.connect() as conn:
+            if can_read_items(conn):
+                print(f"  NG {API_ROLE} のままで items を読めてしまう")
+                return False
+            conn.execute(text("set local role authenticated"))
+            conn.execute(READ_ITEMS)
+        engine.dispose()
+    except Exception as e:
+        print(f"  NG {type(e).__name__}: {str(e).splitlines()[0]}")
+        return False
+    print("  OK (authenticated に切り替えたときだけ items を読める)")
+    return True
+
+
+def can_read_items(conn) -> bool:
+    try:
+        conn.execute(READ_ITEMS)
+    except ProgrammingError as e:
+        if e.orig.sqlstate != "42501":
+            raise
+        conn.rollback()
+        return False
     return True
 
 
@@ -62,9 +107,15 @@ def main() -> int:
     else:
         print("MIGRATION_DATABASE_URL: 未設定")
         db_ok = False
+    database_url = values.get("DATABASE_URL")
+    if database_url:
+        api_db_ok = check_api_db(database_url)
+    else:
+        print("DATABASE_URL: 未設定")
+        api_db_ok = False
     api_ok = check_data_api(values.get("SUPABASE_URL", ""),
                             values.get("SUPABASE_PUBLISHABLE_KEY", ""))
-    return 0 if db_ok and api_ok else 1
+    return 0 if db_ok and api_db_ok and api_ok else 1
 
 
 if __name__ == "__main__":
