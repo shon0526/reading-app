@@ -92,11 +92,32 @@ def test_no_items_visible_when_user_not_set(admin_engine):
         assert conn.execute(text("select * from public.items")).all() == []
 
 
-def test_api_role_is_dropped(admin_engine):
+def test_api_role_can_only_login(admin_engine):
+    with admin_engine.connect() as conn:
+        role = conn.execute(
+            text("select rolcanlogin, rolsuper, rolbypassrls, rolinherit, "
+                 "rolcreaterole, rolcreatedb from pg_roles "
+                 "where rolname = 'reading_app_api'")
+        ).mappings().one()
+    assert dict(role) == {
+        "rolcanlogin": True, "rolsuper": False, "rolbypassrls": False,
+        "rolinherit": False, "rolcreaterole": False, "rolcreatedb": False}
+
+
+def test_api_role_can_only_switch_to_authenticated(admin_engine):
     with admin_engine.connect() as conn:
         assert conn.execute(
-            text("select 1 from pg_roles where rolname = 'reading_app_api'")
-        ).all() == []
+            text("select r.rolname, m.set_option, m.inherit_option, m.admin_option "
+                 "from pg_auth_members m join pg_roles r on r.oid = m.roleid "
+                 "where m.member = (select oid from pg_roles "
+                 "where rolname = 'reading_app_api')")
+        ).all() == [("authenticated", True, False, False)]
+
+
+@pytest.mark.parametrize("table", ["public.items", "public.alembic_version"])
+def test_api_role_has_no_direct_table_privileges(admin_engine, table):
+    with admin_engine.connect() as conn:
+        assert table_privileges(conn, table, "reading_app_api") == set()
 
 
 def test_anon_cannot_access_items(admin_engine):
