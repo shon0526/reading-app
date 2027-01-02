@@ -112,6 +112,8 @@ class SiteIn(ItemBase):
 
 
 class ItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: UUID
     title: str
     url: str | None
