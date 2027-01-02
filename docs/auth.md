@@ -16,9 +16,8 @@
   ▼
 [FastAPI バックエンド]
   │ ③ JWKS（公開鍵）で JWT を検証し、sub（ユーザーID）を取り出す ✅（app/auth.py）
-  │ ④ publishable key ＋ ユーザーの JWT で Data API を呼ぶ ✅（app/supabase.py）
-  ▼
-[Supabase Data API（PostgREST）] ── JWT を検証し、authenticated ロールと auth.uid() を設定
+  │ ④ reading_app_api で DB に接続し、authenticated ロールと
+  │    ユーザーID（auth.uid()）を設定する ✅（app/db.py）
   ▼
 [Supabase PostgreSQL]
   ⑤ RLS により auth.uid() = user_id の行だけを操作可能 ✅
@@ -28,9 +27,9 @@
 | --- | --- | --- |
 | フロントエンド | ログイン・セッション管理、未ログイン時のリダイレクト、トークン付与 | ✅ |
 | バックエンド（認証） | JWT 検証（`app/auth.py`） | ✅ |
-| バックエンド（Data API） | ユーザーの JWT 付きクライアント（`app/supabase.py`） | ✅ |
 | バックエンド（CORS） | 許可オリジンの制限 | ✅ |
-| バックエンド（DB への直接接続） | `reading_app_api` でつなぐセッション（`app/db.py`） | ✅（まだ API では使っていない） |
+| バックエンド（DB への直接接続） | `reading_app_api` でつなぐセッション（`app/db.py`）。items の読み書きは ORM（`app/models.py`・`app/repository.py`） | ✅ |
+| バックエンド（Data API） | ユーザーの JWT 付きクライアント（`app/supabase.py`） | API では使わなくなった（次の PR で削除） |
 | DB | テーブル権限・RLS | ✅（マイグレーション＋テスト） |
 
 ## 2. フロントエンドの認証
@@ -84,7 +83,7 @@
 - JWKS URL：`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`（`PyJWKClient` でキャッシュ。取得のタイムアウトは 5 秒）
 - ヘッダーの `alg` が ES256 / RS256 でない、または `kid` がないトークンは、公開鍵を取りに行かずに拒否する
 - 検証項目：署名（ES256 / RS256）、`exp`（必須、時計のずれは 10 秒まで許容）、`aud = "authenticated"`、`sub`（必須、UUID 形式）
-- 依存関数 `get_current_user` が `CurrentUser(id, access_token)` を返す。`access_token` は Data API の呼び出しに使い、`repr` には出さない
+- 依存関数 `get_current_user` が `CurrentUser(id, access_token)` を返す。`access_token` は `repr` には出さない（Data API の呼び出し用で、API では使わなくなった。次の PR で削除）
 - Supabase プロジェクトは非対称鍵（Signing Keys）を有効にしておく必要がある（HS256 共有シークレットは使わない）
 
 | 状況 | 応答 |
@@ -97,22 +96,22 @@
 
 items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）を実装済みで、どちらも `get_current_user` を必須にしている。`repository.py` では RLS に加えて `user_id` と `type` でも絞り込む。認証不要のエンドポイントは `GET /api/health` だけ。API の仕様は [api設計書](./api.md) を参照。
 
-### 3.2 Data API クライアント（`backend/app/supabase.py`）✅
+### 3.2 Data API クライアント（`backend/app/supabase.py`）
 
-設計書 3.3 の方針：`rest_client(access_token)` で、リクエストごとに `{SUPABASE_URL}/rest/v1` 向けのクライアントを作る。
+**API では使わなくなった（次の PR で削除）。** 今はテスト（`test_supabase_rest.py`）だけが使う。`rest_client(access_token)` で、リクエストごとに `{SUPABASE_URL}/rest/v1` 向けのクライアントを作る。
 
 - `apikey: <SUPABASE_PUBLISHABLE_KEY>` と `Authorization: Bearer <ユーザーの JWT>` を付ける。Supabase が JWT を検証し、`authenticated` ロールと `auth.uid()` を設定する
 - クライアントは共有しないため、別リクエストにトークンが残らない
 - `SUPABASE_PUBLISHABLE_KEY` が `sb_publishable_` で始まらない（secret key など）場合、設定の読み込みでエラーにする
 
-### 3.3 DB への直接接続（`backend/app/db.py`）✅（まだ API では使っていない）
+### 3.3 DB への直接接続（`backend/app/db.py`）✅
 
-設計書 6.2.1 の方針：`user_session(user)` で、`reading_app_api` の接続を 1 トランザクションの間だけそのユーザーとして使う。
+設計書 3.3・6.2 の方針：`user_session(user)` で、`reading_app_api` の接続を 1 トランザクションの間だけそのユーザーとして使う。
 
 - トランザクションの先頭で `authenticated` に切り替え、`request.jwt.claims` に `sub` と `role`、`statement_timeout` に 10 秒を設定する。すべてトランザクション内だけで有効で、接続を使い回しても残らない
 - 正常に終われば commit、例外が出れば rollback する
 - `user_session` を通さずに接続すると、`items` は権限エラーになる（フェイルクローズ）
-- `DATABASE_URL` のユーザーが `reading_app_api`（プーラー経由は `reading_app_api.<プロジェクトID>`）でない場合、設定の読み込みでエラーにする。エラーや `repr` に接続文字列は出さない
+- `DATABASE_URL` が未設定・空の場合と、ユーザーが `reading_app_api`（プーラー経由は `reading_app_api.<プロジェクトID>`）でない場合は、アプリが起動しない。エラーや `repr` に接続文字列は出さない
 
 ### 3.4 CORS（`backend/app/main.py`）✅
 
@@ -127,14 +126,14 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | ロール | 用途 | 権限・属性 | 使う場所 |
 | --- | --- | --- | --- |
 | `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
-| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | ユーザーの JWT 付きで Data API を呼んだとき |
+| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | `user_session`（3.3）で切り替えたとき。ユーザーの JWT 付きで Data API を呼んだときも同じ |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
-| `reading_app_api` | バックエンドから DB に直接つなぐためのロール（`0005`） | ログインのみ（`NOINHERIT`・`NOBYPASSRLS`）。`authenticated` への切り替えだけができ、表の権限は直接持たない | まだ API では使っていない（アプリは Data API 経由のまま）。`user_session` からだけ使う（3.3） |
+| `reading_app_api` | バックエンドから DB に直接つなぐためのロール（`0005`） | ログインのみ（`NOINHERIT`・`NOBYPASSRLS`）。`authenticated` への切り替えだけができ、表の権限は直接持たない | Render と手元の PC（`DATABASE_URL`）。アプリは `user_session` からだけ使う（3.3） |
 
-- **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
+- **`reading_app_api` は、`authenticated` に切り替えなければ `items` を読み書きできない（フェイルクローズ）**
+- Data API は publishable key で外から呼べる。ユーザーの JWT がなければ `anon` になり、何もできない
 - `alembic_version`（Alembic の管理用）は RLS を有効にしてポリシーを作らず、`anon` と `authenticated` の権限も外す（`0003`）
 - `public` に新しく作る表には、`anon` と `authenticated` の権限が自動では付かない（`0003`）。必要な分だけ `grant` する
-- `reading_app_api` は、`authenticated` に切り替えなければ `items` を読み書きできない（フェイルクローズ）
 - `reading_app_api` のパスワードはマイグレーションに書かない。ステージング・本番は適用後に手作業で設定し（設計書 11.4）、ローカルはテストが設定する（設計書 9.2）
 - `0005` の `downgrade` では、`reading_app_api` をロールごと削除する
 
@@ -196,7 +195,7 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 
 | テスト | 確認内容 |
 | --- | --- |
-| `test_database_url_can_be_empty` | 未設定でもエラーにしない |
+| `test_app_does_not_start_without_database_url` | 未設定・空ならアプリが起動せず、エラーから原因がわかる |
 | `test_database_url_accepts_api_role` | `reading_app_api` と `reading_app_api.<プロジェクトID>` を受け付ける |
 | `test_rejects_invalid_database_url_without_leaking_it` | `postgres` など別のユーザーや読み取れない値は拒否し、エラーにパスワードを出さない |
 | `test_repr_does_not_contain_database_url` | 設定の `repr` にパスワードが出ない |
@@ -230,10 +229,25 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `test_get_with_invalid_id` | UUID でない ID は 422 |
 | `test_invalid_input` | `user_id` などの指定や不正な入力は 422 で、保存されない |
 | `test_unauthorized` | トークンなし・署名を改ざんしたトークンは 401 |
-| `test_data_api_4xx_is_500` | Data API の 4xx は 500（401 にしない） |
-| `test_data_api_unavailable_is_503` | Data API への接続失敗・5xx は 503 |
-| `test_broken_success_body_is_500` | 成功応答を読み取れなければ 500 |
-| `test_unexpected_exception_is_500` | 想定外の例外は 500。応答とログに内部情報を出さない |
+| `test_connection_refused_is_503` | DB に接続できなければ 503 |
+| `test_pool_timeout_is_503` | 空いている接続を待つ時間が切れたら 503 |
+| `test_statement_timeout_is_503` | SQL の実行時間が `statement_timeout` を超えたら 503 |
+| `test_disconnect_is_503` | 処理の途中で接続が切れたら 503 |
+| `test_create_does_not_succeed_when_commit_fails` | commit に失敗したら 201 を返さず、行も残らない |
+| `test_check_violation_is_500` | CHECK 制約の違反は 500 |
+| `test_deleted_user_with_valid_token_is_500` | 削除済みのユーザーの、期限が残るトークンで登録すると 500（外部キー違反） |
+| `test_permission_error_is_500` | ロールを切り替え忘れると権限エラーになり、500（401・403 にしない） |
+| `test_other_db_errors` | 切断を表すほかのエラーは 503、残りの SQLAlchemy のエラーは 500 |
+| `test_unexpected_exception_is_500` | 想定外の例外は 500 |
+
+DB エラーと想定外の例外のテストでは、応答とログに入力値・トークン・接続文字列・内部のメッセージが出ないことも確かめる。
+
+`backend/tests/test_repository.py`・`backend/tests/test_models.py`（ローカルの DB を使う）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_only_own_items_are_found_without_rls` | RLS が効かない接続でも、`repository.py` の絞り込みだけで他ユーザーの行は見つからない |
+| `test_item_matches_table` | `Item` モデルの列の名前・型・NULL の可否・主キーが、実際の `items` と一致する |
 
 ## 5. Supabase Auth の設定
 
@@ -261,10 +275,10 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | --- | --- | --- | --- |
 | `VITE_SUPABASE_URL` | フロント | Supabase プロジェクト URL | 公開可 |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | フロント | publishable key | 公開可 |
-| `SUPABASE_URL` | バックエンド | Data API の呼び出し先・JWKS 取得元 | 公開可 |
-| `SUPABASE_PUBLISHABLE_KEY` | バックエンド | publishable key（`sb_publishable_...` 以外は拒否） | 公開可 |
+| `SUPABASE_URL` | バックエンド | JWKS 取得元 | 公開可 |
+| `SUPABASE_PUBLISHABLE_KEY` | バックエンド | publishable key（`sb_publishable_...` 以外は拒否）。API では使わなくなった（次の PR で、手元と CI のテスト・接続確認専用にする） | 公開可 |
 | `CORS_ORIGINS` | バックエンド | 許可オリジン | 公開可 |
-| `DATABASE_URL` | ローカルのみ（Render に追加するのは、API を直接接続に切り替える PR のマージ前） | `reading_app_api` の接続文字列（ほかのユーザーは拒否） | **秘匿** |
+| `DATABASE_URL` | バックエンド | `reading_app_api` の接続文字列（必須。ほかのユーザーは拒否） | **秘匿** |
 | `MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` | ローカルのみ | `postgres` の接続文字列 | **秘匿**（Render に置かない） |
 
 ## 7. 未対応・注意点

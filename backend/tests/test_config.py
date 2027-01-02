@@ -1,9 +1,13 @@
+import os
+import subprocess
+import sys
 import traceback
 
 import pytest
 from pydantic import ValidationError
 
 from app.config import Settings
+from tests.conftest import BACKEND_DIR
 
 
 def test_cors_origins_strip_trailing_slash():
@@ -33,9 +37,15 @@ def database_url(user, password="s3cret-password", host="db.example.com:5432"):
     return f"postgresql+psycopg://{user}:{password}@{host}/postgres?sslmode=require"
 
 
-def test_database_url_can_be_empty(monkeypatch):
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    assert Settings(_env_file=None).database_url == ""
+@pytest.mark.parametrize("value", [{}, {"DATABASE_URL": ""}], ids=["unset", "empty"])
+def test_app_does_not_start_without_database_url(tmp_path, value):
+    env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"}
+    # .env を読まないよう、別の場所で起動する
+    res = subprocess.run([sys.executable, "-c", "import app.main"], cwd=tmp_path,
+                         env={**env, "PYTHONPATH": str(BACKEND_DIR), **value},
+                         capture_output=True, text=True)
+    assert res.returncode != 0
+    assert "DATABASE_URL を設定する" in res.stderr
 
 
 @pytest.mark.parametrize("user", ["reading_app_api", "reading_app_api.abcdefghijklmnopqrst"])

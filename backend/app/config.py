@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     @classmethod
     def _only_api_role(cls, v: str) -> str:
         if not v:
-            return v
+            raise ValueError("DATABASE_URL を設定する（reading_app_api ロールの接続文字列）")
         try:
             url = make_url(v)
         except (ArgumentError, ValueError):

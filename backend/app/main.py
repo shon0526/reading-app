@@ -5,10 +5,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.auth import SERVICE_UNAVAILABLE_MESSAGE
 from app.config import get_settings
-from app.repository import DataApiError, DataApiUnavailable
 from app.routers.items import create_items_router
 
 SERVER_ERROR_MESSAGE = "サーバーエラーが発生しました"
@@ -45,13 +46,19 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(DataApiUnavailable)
-def handle_data_api_unavailable(request: Request, exc: DataApiUnavailable) -> JSONResponse:
-    return JSONResponse({"detail": SERVICE_UNAVAILABLE_MESSAGE}, status_code=503)
+def _is_db_unavailable(exc: SQLAlchemyError) -> bool:
+    if isinstance(exc, DBAPIError) and exc.connection_invalidated:
+        return True
+    return isinstance(exc, (OperationalError, InterfaceError, PoolTimeoutError))
 
 
-@app.exception_handler(DataApiError)
-def handle_data_api_error(request: Request, exc: DataApiError) -> JSONResponse:
+@app.exception_handler(SQLAlchemyError)
+def handle_db_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+    # 例外の本文には、保存しようとした値が入ることがあるため出さない
+    sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    logger.error("DB error: %s sqlstate=%s", type(exc).__name__, sqlstate)
+    if _is_db_unavailable(exc):
+        return JSONResponse({"detail": SERVICE_UNAVAILABLE_MESSAGE}, status_code=503)
     return _server_error()
 
 

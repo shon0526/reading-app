@@ -17,9 +17,8 @@
 | バックエンド | FastAPI + Uvicorn | |
 | 入力チェック | Pydantic v2 | |
 | JWT 検証 | PyJWT | Supabase の公開鍵（JWKS）で検証 |
-| DB アクセス | Supabase の Data API（PostgREST） | project URL と publishable key、ユーザーのアクセストークンで呼ぶ |
-| HTTP クライアント | httpx | Data API の呼び出しに使う |
-| ORM・DB ドライバ | SQLAlchemy 2.0 + psycopg 3 | マイグレーションとテストでのみ使う |
+| DB アクセス（ORM・ドライバ） | SQLAlchemy 2 + psycopg 3 | PostgreSQL に直接接続する。最小権限のロール `reading_app_api` を使う（3章） |
+| HTTP クライアント | httpx | テストと接続確認で使う。API では使わなくなった（本番の依存からは次の PR で外す） |
 | マイグレーション | Alembic | DDL・RLS・権限をすべて管理 |
 | バックエンドテスト | pytest + FastAPI TestClient | ローカルの Supabase（Docker）に対して実行 |
 | DB | Supabase (PostgreSQL) | |
@@ -89,8 +88,9 @@ reading-app/
     │   ├── main.py                # FastAPI アプリ・CORS・ルーター登録
     │   ├── config.py              # 環境変数の読み込み
     │   ├── auth.py                # JWT 検証（認証の依存関数）
-    │   ├── supabase.py            # Data API クライアント（ユーザーのトークン付き）
-    │   ├── db.py                  # DB への直接接続とセッション（まだ API では使わない）
+    │   ├── supabase.py            # Data API クライアント（API では使わなくなった。次の PR で削除）
+    │   ├── db.py                  # DB への接続と、ユーザーごとのセッション
+    │   ├── models.py              # SQLAlchemy の ORM モデル（items）
     │   ├── schemas.py             # Pydantic モデル
     │   ├── repository.py          # items の CRUD 処理
     │   └── routers/
@@ -99,7 +99,9 @@ reading-app/
         ├── conftest.py            # テスト用 DB・ユーザー・クライアント
         ├── test_schemas.py        # 入力チェック
         ├── test_auth.py           # JWT 検証
-        ├── test_items_api.py      # API の CRUD
+        ├── test_items_api.py      # API の CRUD と DB エラー
+        ├── test_repository.py     # リポジトリ層の user_id の絞り込み
+        ├── test_models.py         # ORM モデルと実際の表の一致
         ├── test_supabase_rest.py  # Data API 経由の接続と RLS
         ├── test_config.py         # 環境変数の読み込みとチェック
         ├── test_db.py             # 直接接続のセッション（ロール・ユーザーの切り替え）
@@ -110,43 +112,49 @@ reading-app/
 
 ## 3. セキュリティ設計
 
-バックエンドの API は、Supabase の Data API（PostgREST）を project URL と publishable key で呼ぶ。DB に直接つなぐ仕組み（6.2.1）も用意したが、まだ API では使っていない。リクエストにはログイン中のユーザーのアクセストークンを付けるため、DB では `authenticated` ロールとして実行され、RLS がそのまま効く。
+バックエンドの API は、最小権限のロール `reading_app_api` で PostgreSQL に直接接続し、SQLAlchemy の ORM で読み書きする。リクエストごとに、ログイン中のユーザーとして `authenticated` ロールに切り替えるため、RLS がそのまま効く。
 
 ### 3.1 基本方針
 
-1. **バックエンドに置く Supabase のキーは publishable key だけにする。** RLS を回避できる secret key（旧 service_role key）は置かない。`SUPABASE_PUBLISHABLE_KEY` が `sb_publishable_` で始まらなければ起動時にエラーにする
-2. **Data API にはユーザーのアクセストークンを付けて呼ぶ。** Supabase がトークンを検証し、`authenticated` ロールと `auth.uid()` を設定する
-3. **トークンを付け忘れたら何もできない（フェイルクローズ）。** publishable key だけのリクエストは `anon` として扱われ、`anon` には `items` の権限がないためエラーになる
+1. **API は最小権限のロールで DB に接続する。** Render に置く接続文字列は `reading_app_api` のものだけで、`postgres` のものは置かない。`DATABASE_URL` が未設定、またはユーザーが `reading_app_api` でなければ、アプリは起動しない
+2. **DB の操作はログイン中のユーザーとして行う。** バックエンドが検証した JWT の `sub` を DB に渡し、RLS で本人の行だけに絞る（3.3）
+3. **ロールの切り替えを忘れたら何もできない（フェイルクローズ）。** `reading_app_api` は `items` の権限を直接持たないため、切り替えなければ権限エラーになる
 4. **マイグレーションは別の資格情報で実行する。** テーブル作成などの管理者権限（`MIGRATION_DATABASE_URL`）は手元の作業でのみ使い、Render には置かない
+5. **RLS を回避できる secret key（旧 service_role key）はどこにも置かない。** `SUPABASE_PUBLISHABLE_KEY` が `sb_publishable_` で始まらなければ起動時にエラーにする
 
 ### 3.2 DB ロール
 
 | ロール | 用途 | 権限 | 使う場所 |
 | --- | --- | --- | --- |
 | `postgres` | マイグレーション（Alembic） | 管理者 | 手元の PC のみ |
-| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の select / insert / update / delete | ユーザーのトークン付きで Data API を呼んだとき |
+| `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の select / insert / update / delete | `user_session`（3.3）で切り替えたとき。ユーザーのトークン付きで Data API を呼んだときも同じ |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` の権限なし | publishable key だけで Data API を呼んだとき |
-| `reading_app_api` | バックエンドから DB に直接つなぐためのロール | ログインのみ。`NOINHERIT` のため、`authenticated` の権限は `SET ROLE` するまで使えない | まだ API では使っていない（アプリは Data API 経由のまま）。`DATABASE_URL` でログインし、`user_session`（`app/db.py`）で `authenticated` に切り替える |
+| `reading_app_api` | バックエンドから DB に直接つなぐためのロール | ログインのみ。`NOINHERIT` のため、`authenticated` の権限は `SET ROLE` するまで使えない | Render と手元の PC。`DATABASE_URL` でログインし、`user_session`（`app/db.py`）で `authenticated` に切り替える |
 
 `reading_app_api` は `BYPASSRLS` を持たず、スーパーユーザーでもない。テーブルの権限を直接与えないため、`authenticated` に切り替えなければ `items` を読み書きできない。
 
-### 3.3 リクエストごとの Data API クライアント
+### 3.3 リクエストごとのユーザーの切り替え
 
-`app/supabase.py` の `rest_client(access_token)` で、リクエストごとにクライアントを作る。
+`app/db.py` の `user_session(user)` で、DB 操作を 1 つのトランザクションにまとめ、その間だけログイン中のユーザーとして実行する。
 
 ```python
-# app/supabase.py
-def rest_client(access_token: str) -> httpx.Client:
-    s = get_settings()
-    return httpx.Client(
-        base_url=f"{s.supabase_url.rstrip('/')}/rest/v1",
-        headers={"apikey": s.supabase_publishable_key, "Authorization": f"Bearer {access_token}"},
-        timeout=10,
-    )
+# app/db.py
+@contextmanager
+def user_session(user: CurrentUser) -> Iterator[Session]:
+    with Session(get_engine(), expire_on_commit=False) as session, session.begin():
+        session.execute(text("set local role authenticated"))
+        session.execute(
+            text("select set_config('request.jwt.claims', :claims, true), "
+                 "set_config('statement_timeout', :timeout, true)"),
+            {"claims": json.dumps({"sub": user.id, "role": "authenticated"}),
+             "timeout": str(STATEMENT_TIMEOUT_MS)},
+        )
+        yield session
 ```
 
-- クライアントをリクエスト間で共有しないため、別のリクエストにユーザーのトークンが引き継がれることはない
-- トークンは検証済みの `Authorization` ヘッダーの値だけを使い、リクエストボディなどの値は使わない
+- 設定はトランザクションの中だけで有効なので、接続を使い回しても、別のリクエストにロールやユーザーが引き継がれない
+- ユーザーID は検証済みの JWT の `sub` だけを使い、リクエストボディなどの値は使わない
+- 詳しい設定は 6.2 を参照
 
 ### 3.4 脅威と対策
 
@@ -154,15 +162,15 @@ def rest_client(access_token: str) -> httpx.Client:
 | --- | --- |
 | 公開キーを使い、ブラウザから Data API を直接操作される | RLS により、ログインしたユーザー本人の行しか操作できない。新規登録も無効化済み |
 | バックエンドのバグで他人のデータを操作してしまう | RLS（3.3）に加え、リポジトリ層でも `user_id` で絞り込む。テストで他ユーザーのデータにアクセスできないことを確認する |
-| ユーザーのトークンを付け忘れる | `anon` として扱われ、操作がエラーになる（フェイルクローズ）。テストでも確認する |
-| 前のリクエストのトークンが残る | クライアントをリクエストごとに作り、共有しない |
+| ロールの切り替えを忘れる | `reading_app_api` は `items` の権限を直接持たないため、操作がエラーになる（フェイルクローズ）。テストでも確認する |
+| 前のリクエストのロールやユーザーが残る | トランザクションの中だけで有効な設定にする（3.3）。同じ接続を使い回すテストで確認する |
 | secret key を取り違えてバックエンドに置く | `sb_publishable_` で始まらないキーは起動時にエラーにする。`check_db.py` も secret key（`items` を読めてしまう）を NG にする |
-| クエリの改ざん（インジェクション） | Data API のフィルタは httpx の `params` で渡し、文字列連結・f-string で URL のクエリを組み立てない |
+| クエリの改ざん（インジェクション） | SQL は SQLAlchemy の ORM で組み立て、値はバインド変数で渡す。文字列連結・f-string で SQL を組み立てない |
 | 送られてきた値で `id` / `user_id` / `type` / 日時を書き換えられる（マスアサインメント） | 入力用 Pydantic モデルにはこれらの項目を持たせない。`extra="forbid"` で想定外の項目はエラーにする。`user_id` は JWT から、`type` はエンドポイントから設定する |
-| DB 接続情報の漏えい | Render には DB の接続文字列を置かない（publishable key は公開前提の値）。`DATABASE_URL` と `MIGRATION_DATABASE_URL` は手元の `.env*` にだけ置き、`.env*` は Git 管理外。`DATABASE_URL` は設定のエラーや `repr` に出さない |
+| DB 接続情報の漏えい | Render に置く接続文字列は `DATABASE_URL` だけにする。漏れても `reading_app_api` でできるのは `authenticated` への切り替えまでで、表の定義の変更や RLS の回避はできない（ただし、ユーザーID を偽って `items` を読み書きできるため秘密に保ち、漏れたらすぐに 11.4 の手順でパスワードを変える）。手元の `.env*` は Git 管理外。`DATABASE_URL` は設定のエラーや `repr` に出さない |
 | `postgres` の接続文字列を取り違えて `DATABASE_URL` に置く | ユーザーが `reading_app_api`（プーラー経由は `reading_app_api.<プロジェクトID>`）でなければ起動時にエラーにする。`check_db.py` も NG にする |
-| 通信の盗聴 | Data API・API とも HTTPS のみ。マイグレーションの DB 接続は `sslmode=require` |
-| エラーメッセージからの内部情報漏えい | Data API のエラーや想定外の例外は、500（接続失敗・5xx は 503）と定型文だけを返す。ログにトークンや接続文字列を出さない |
+| 通信の盗聴 | API は HTTPS のみ。ステージング・本番の DB 接続は、アプリ・マイグレーションとも `sslmode=require` |
+| エラーメッセージからの内部情報漏えい | DB のエラーや想定外の例外は、500（接続失敗・時間切れは 503）と定型文だけを返す。ログには例外の型と SQLSTATE などだけを出し、例外の本文・SQL・値・トークン・接続文字列は出さない（6.7） |
 | トークンの偽造・期限切れトークンの利用 | JWKS で署名・有効期限・`aud` を検証する |
 | 他ドメインからの API 呼び出し | CORS で Cloudflare Workers（フロントエンド）のオリジンだけを許可する |
 | 依存ライブラリの脆弱性 | `uv.lock` でバージョンを固定し、Dependabot（`.github/dependabot.yml`）の PR で更新し、手元で動作確認してからマージする。`pip-audit` で既知の脆弱性を確認する |
@@ -186,7 +194,7 @@ def rest_client(access_token: str) -> httpx.Client:
 
 ### 4.2 マイグレーション（`migrations/versions/0001_create_items.py`）
 
-マイグレーションは Alembic で手書きする。テーブルは `op.create_table` で作成し、RLS・トリガー・ロール・権限など ORM で表せない部分は `op.execute` で SQL を実行する。`autogenerate` を使う場合も、生成結果は必ず目で確認する。
+マイグレーションは Alembic で手書きする。ORM モデル（`app/models.py`）とは連動させず（`target_metadata = None`）、両者の列が一致することをテスト（`test_models.py`）で確かめる。テーブルは `op.create_table` で作成し、RLS・トリガー・ロール・権限など ORM で表せない部分は `op.execute` で SQL を実行する。`autogenerate` を使う場合も、生成結果は必ず目で確認する。
 
 適用する内容（SQL で表すと次のとおり）：
 
@@ -243,7 +251,7 @@ grant select, insert, update, delete on public.items to authenticated;
 - `(select auth.uid())` と書くのは、行ごとに関数を呼ばず1回だけ評価させるため（Supabase 推奨の書き方）
 - ダウングレード（`downgrade`）では上記を逆順に削除する
 - `0001` はバックエンドが DB に直接接続していたころのロール `reading_app_api` も作る。Data API に切り替えたため、`0002` で削除する
-- `0005` で、再び DB に直接つなぐ準備として `reading_app_api` を作り直す。パスワードはマイグレーションに書かず、適用後に設定する（11.4）
+- `0005` で、再び DB に直接つなぐために `reading_app_api` を作り直す。パスワードはマイグレーションに書かず、適用後に設定する（11.4）
 - `0001` では `memo` を `not null` で作る。任意項目にしたため、`0004` で `not null` を外す（上の SQL は適用後の状態）
 - `0003` で、Data API から触れる範囲を必要な分だけに絞る
   - Alembic が `public` に自動で作る `alembic_version` は、RLS を有効にし（ポリシーなし＝全拒否）、`anon` と `authenticated` の権限を外す
@@ -266,8 +274,8 @@ grant select, insert, update, delete on public.items to authenticated;
 2. フロント: API 呼び出し時に Authorization: Bearer <アクセストークン> を付与
 3. バックエンド: JWKS（公開鍵）で JWT の署名・有効期限・audience を検証
       → 検証 OK なら sub（ユーザーID）を取得
-4. バックエンド: publishable key とアクセストークンを付けて Data API を呼ぶ（3.3）
-      → Supabase が authenticated ロールとユーザーID を設定し、RLS により自分の行だけが対象になる
+4. バックエンド: DB のトランザクションに authenticated ロールとユーザーID を設定する（3.3）
+      → RLS により自分の行だけが対象になる
 ```
 
 ### 5.2 バックエンドの JWT 検証（`app/auth.py`）
@@ -278,7 +286,7 @@ grant select, insert, update, delete on public.items to authenticated;
 - `exp` と `sub` は必須。時計のずれは 10 秒（`leeway`）まで許容する
 - `Authorization` ヘッダーがない、または検証に失敗した場合は 401 を返す
 - 公開鍵を取得できず検証できない場合は、401 ではなく 503 を返す（フロントは 401 でログアウトするため）。トークンの `kid` が公開鍵の一覧にない場合は 401
-- `CurrentUser` は、Data API の呼び出しに使う `access_token` も持つ（`repr` には出さない）
+- `CurrentUser` は `access_token` も持つ（`repr` には出さない）。Data API の呼び出し用で、API では使わなくなった（次の PR で削除）
 - Supabase プロジェクトが旧方式（HS256 の共有シークレット）の場合は、管理画面の **JWT Keys** から非対称鍵（Signing Keys）に移行してから使う
 
 ```python
@@ -325,13 +333,14 @@ def get_current_user(cred = Depends(HTTPBearer(auto_error=False)),
 | `main.py` | FastAPI アプリ生成、CORS 設定、ルーター登録、例外ハンドラー・ミドルウェア、`/api/health` |
 | `config.py` | 環境変数を読み込む（pydantic-settings） |
 | `auth.py` | JWT 検証、`get_current_user` 依存関数 |
-| `supabase.py` | ユーザーのトークン付き Data API クライアント（`rest_client`） |
-| `db.py` | DB に直接つなぐエンジンと、ユーザーごとのセッション（`user_session`）。まだ API では使わない |
+| `db.py` | DB のエンジンと、ユーザーごとのセッション（`user_session`） |
+| `models.py` | SQLAlchemy の ORM モデル（`Item`） |
+| `supabase.py` | Data API クライアント（`rest_client`）。API では使わなくなった（次の PR で削除） |
 | `schemas.py` | リクエスト・レスポンスの Pydantic モデル |
 | `repository.py` | items の CRUD（一覧・取得・作成・更新・削除） |
 | `routers/items.py` | `create_items_router(item_type)` で本・サイトのルーターを生成 |
 
-処理の流れ：`routers` → `repository` → Data API（`supabase.py`）。ルーターから直接 Data API を呼ばない。
+処理の流れ：`routers` → `repository`（ORM）→ `user_session`（`db.py`）→ PostgreSQL。ルーターから直接 DB を操作しない。
 
 `main.py` での登録：
 
@@ -340,23 +349,11 @@ app.include_router(create_items_router("book"), prefix="/api/books", tags=["book
 app.include_router(create_items_router("site"), prefix="/api/sites", tags=["sites"])
 ```
 
-### 6.2 Data API 接続（`app/supabase.py`）
+### 6.2 DB 接続（`app/db.py`）
 
-| 設定 | 値 | 理由 |
-| --- | --- | --- |
-| 接続先 | `{SUPABASE_URL}/rest/v1` | Supabase の Data API（PostgREST）。HTTPS なので Render から IPv4 で届く |
-| `apikey` ヘッダー | publishable key | プロジェクトの識別。これだけでは `anon` として扱われ、`items` を操作できない |
-| `Authorization` ヘッダー | `Bearer <ユーザーのアクセストークン>` | `authenticated` ロールと `auth.uid()` を設定させ、RLS を効かせる |
-| タイムアウト | 10 秒 | Data API が応答しないときにリクエストを止める |
+SQLAlchemy で PostgreSQL に直接つなぐ。
 
-- 作成・更新・削除で結果の行が必要なときは `Prefer: return=representation` を付ける
-- RLS で対象外の行は、エラーではなく 0 件（空の配列）として返る
-
-#### 6.2.1 DB への直接接続（`app/db.py`）
-
-SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは使っておらず、`repository.py` は Data API を呼ぶ。**
-
-`user_session(user)` は、すべての DB 操作を1つのトランザクションにまとめるコンテキストマネージャー。先頭で次の3つを設定し、正常に終われば commit、例外が出れば rollback する。
+`user_session(user)` は、すべての DB 操作を1つのトランザクションにまとめるコンテキストマネージャー。先頭で次の3つを設定し（3.3）、正常に終われば commit、例外が出れば rollback する。
 
 | 設定 | 内容 |
 | --- | --- |
@@ -365,7 +362,7 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 | `statement_timeout` | 10 秒。終わらない SQL を止める |
 
 - 3つともトランザクション内だけで有効にする。接続をプールに返すと消えるため、別のリクエストにロールやユーザーが引き継がれない
-- トランザクションの途中で `commit()` を呼ばない。レスポンス用モデルへの変換は `with` の中で済ませる
+- トランザクションの途中で `commit()` を呼ばない（ロールとユーザーの設定が消えるため）。レスポンス用モデルへの変換は `with` の中で済ませる
 - FastAPI の `yield` 依存関数にはしない。後処理がレスポンスの送信後に走り、commit に失敗しても成功を返してしまうため
 
 | エンジンの設定 | 値 | 理由 |
@@ -376,20 +373,25 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 | 接続のタイムアウト | `connect_timeout=10` | DB が応答しないときに 10 秒で諦める |
 | エラーの表示 | `hide_parameters=True` | SQLAlchemy のエラーに、SQL に渡した値を出さない。DB が返すメッセージには値が入ることがあるため、エラーの本文はログに出さない |
 
+Data API クライアント（`app/supabase.py`）は API では使わなくなった（次の PR で削除）。Data API 自体は publishable key で外から呼べるため、`test_supabase_rest.py` で RLS が効くことを確かめ続ける。
+
 ### 6.3 リポジトリ（`app/repository.py`）
+
+`app/models.py` の `Item` を使い、`user_session` の中で読み書きする。`id`・`created_at`・`updated_at` は DB の既定値に任せ、insert の後に `RETURNING` で受け取る。`auth.users` への外部キーはモデルに書かない（DB 側で定義済み）。
+
 
 | 関数 | 処理 |
 | --- | --- |
 | `list_items(user, type)` | `user_id` と `type` で絞り込み、`created_at desc` で全件取得 |
 | `get_item(user, type, id)` | 1件取得。なければ `None` |
-| `create_item(user, type, data)` | insert し、`Prefer: return=representation` で作成した行を返す |
+| `create_item(user, type, data)` | insert し、作成した行を返す |
 | `update_item(user, type, id, data)` | 全項目を置き換えて update。対象がなければ `None` |
 | `delete_item(user, type, id)` | delete。削除できたら `True` |
 
-- `user` は `CurrentUser`。トークンとユーザー ID はここから取り出す
+- `user` は `CurrentUser`。ユーザー ID はここから取り出す
 - 実装済みは `get_item` と `create_item`。`list_items`・`update_item`・`delete_item` は未実装
-- すべての関数で `user_id` と `type` を必ず条件に含める（作成では送る行に設定する。RLS と合わせた二重のチェック）
-- 引数の `data` は Pydantic モデルで、許可された項目（title, url, memo, status, tags）だけを Data API に送る
+- すべての関数で `user_id` と `type` を必ず条件に含める（作成では保存する行に設定する。RLS と合わせた二重のチェック）
+- 引数の `data` は Pydantic モデルで、許可された項目（title, url, memo, status, tags）だけを保存する
 
 ### 6.4 Pydantic モデル（`app/schemas.py`）
 
@@ -401,7 +403,7 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 | `ItemOut` | レスポンス | id, title, url, memo, status, tags, created_at, updated_at |
 
 - 入力モデルは `model_config = ConfigDict(extra="forbid")` とし、`id` / `user_id` / `type` / 日時などを送られたら 422 にする
-- `ItemOut` は Data API が返す JSON から変換する。`user_id` はレスポンスに含めない
+- `ItemOut` は ORM モデル（`Item`）から変換する（`from_attributes=True`）。`user_id` はレスポンスに含めない
 
 入力チェック（要件定義書 4.2 に対応）：
 
@@ -432,7 +434,7 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 
 - `id` は UUID 型でパスから受け取る（形式不正は FastAPI が 422 を返す）
 - 他ユーザーの行は見えないため、存在しない場合と同じく 404 になる
-- 公開鍵の取得失敗や、Data API への接続失敗・5xx は 503（6.7）
+- 公開鍵の取得失敗や、DB への接続失敗・時間切れは 503（6.7）
 - 実装済みは GET 詳細と POST。詳しい仕様は [api設計書](./api.md)
 
 ### 6.6 CORS
@@ -443,10 +445,11 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 ### 6.7 エラーハンドリング
 
 - 入力チェックエラーは 422 を返す。`detail` は配列で、各要素は `type`・`loc`・`msg` だけにする（FastAPI 標準の `input` などは返さない）
-- Data API への接続失敗・タイムアウト・5xx は 503 `{ "detail": "サーバーに接続できません。時間をおいてもう一度お試しください" }` を返す
-- Data API の 4xx と想定外の例外はログを出力し、500 `{ "detail": "サーバーエラーが発生しました" }` を返す（内部情報は返さない）
+- DB を使えないときは 503 `{ "detail": "サーバーに接続できません。時間をおいてもう一度お試しください" }` を返す。接続できない・接続が切れた・プールの空きを待つ時間が切れた・`statement_timeout` を超えた場合（`OperationalError`、`InterfaceError`、`sqlalchemy.exc.TimeoutError`、切断を伴う `DBAPIError`）
+- それ以外の DB エラー（制約違反・権限エラーなど、残りの `SQLAlchemyError`）と想定外の例外は 500 `{ "detail": "サーバーエラーが発生しました" }` を返す（内部情報は返さない）
+- DB エラーのログは、例外の型と SQLSTATE だけにする。例外の本文は、制約違反の詳細に保存しようとした行の値が入ることがあるため出さない
 - 想定外の例外の 500 は、CORS ミドルウェアの内側に置いたミドルウェアで返す（外側で返すと CORS ヘッダーが付かず、ブラウザがレスポンスを読めない）
-- ログにはリクエストのパス・ステータス・エラー種別を出し、`Authorization` ヘッダーや接続文字列は出さない
+- 想定外の例外のログには、メソッド・パス・例外の型・発生箇所を出し、例外の本文は出さない
 
 ## 7. フロントエンド設計
 
@@ -520,10 +523,10 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 
 | 変数 | 内容 | 置き場所 |
 | --- | --- | --- |
-| `SUPABASE_URL` | Supabase プロジェクト URL（Data API の呼び出しと JWKS の取得に使う） | ローカル・Render |
-| `SUPABASE_PUBLISHABLE_KEY` | publishable key（`sb_publishable_...`）。Project Settings → API Keys で確認する | ローカル・Render |
+| `SUPABASE_URL` | Supabase プロジェクト URL（JWKS の取得に使う） | ローカル・Render |
+| `SUPABASE_PUBLISHABLE_KEY` | publishable key（`sb_publishable_...`）。Project Settings → API Keys で確認する。API では使わなくなった（次の PR で、手元と CI のテスト・接続確認専用にする） | ローカル・Render（次の PR のマージ後に Render から消す。直接接続に切り替えた PR を戻すときに必要なため、それまで残す） |
 | `CORS_ORIGINS` | 許可するオリジン（カンマ区切り） | ローカル・Render |
-| `DATABASE_URL` | `reading_app_api` ロールでの接続文字列（アプリ用）。まだ API では使わないため、未設定でも起動する。値があるときは、ユーザーが `reading_app_api` でなければ起動時にエラーにする | ローカルのみ（Render に追加するのは、API を直接接続に切り替える PR のマージ前） |
+| `DATABASE_URL` | `reading_app_api` ロールでの接続文字列（アプリ用）。**必須**。未設定・空の場合や、ユーザーが `reading_app_api` でない場合は、アプリが起動しない | ローカル・Render |
 | `MIGRATION_DATABASE_URL` | `postgres` ロールでの接続文字列（Alembic 用） | **ローカルのみ**（Render には置かない） |
 | `TEST_DATABASE_URL` | ローカル Supabase の接続文字列（テスト用） | ローカルのみ |
 
@@ -575,8 +578,10 @@ SQLAlchemy で DB に直接つなぐための仕組み。**まだ API からは�
 | --- | --- | --- |
 | 単体 | `schemas.py`（入力チェック） | Pydantic モデルに直接値を渡す。境界値（0 / 1 / 200 / 201 文字など）を網羅する |
 | 単体 | `auth.py`（JWT 検証） | テスト用の鍵ペアでトークンを作り、JWKS クライアントと公開鍵の取得を差し替える。正常・期限切れ・署名不正・aud 不正・ヘッダーなし・公開鍵の取得失敗を確認する |
-| API | `routers` + `repository` | TestClient で API を呼ぶ（現在は登録と詳細取得）。ローカル Supabase に作ったテスト用ユーザーの本物のトークンと DB を使う。Data API の異常系だけは応答を差し替える |
-| 設定 | `config.py` | 不正な値を拒否し、エラーや `repr` に接続文字列を出さないことを確認する |
+| API | `routers` + `repository` | TestClient で API を呼ぶ（現在は登録と詳細取得）。ローカル Supabase に作ったテスト用ユーザーの本物のトークンと DB を使う。DB エラーもできるだけ本物の DB で起こし（接続できない・ロック待ちの時間切れ・切断・制約違反など）、難しいものだけ差し替える |
+| リポジトリ | `repository.py` | RLS が効かない接続に差し替え、`user_id` と `type` の絞り込みだけで他人の行が見つからないことを確認する |
+| モデル | `models.py` | 列の名前・型・NULL の可否・主キーが、実際の表と一致することを確認する |
+| 設定 | `config.py` | `DATABASE_URL` がないとアプリが起動しないこと、不正な値を拒否し、エラーや `repr` に接続文字列を出さないことを確認する |
 | セッション | `db.py` | ローカルの DB に `reading_app_api` で接続して確認する |
 | セキュリティ | RLS・権限 | 下のとおり |
 
@@ -657,12 +662,12 @@ Workers の静的アセット配信（Static Assets）を使う。Worker のコ�
 | ビルドコマンド | `pip install uv && uv sync --frozen --no-dev` |
 | 起動コマンド | `uv run --no-dev uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
 | ヘルスチェック | `/api/health` |
-| 環境変数 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12.12` |
+| 環境変数 | `DATABASE_URL`（`.env.production` と同じ値）, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`（次の PR のマージ後に消す。8.2）, `CORS_ORIGINS`（Cloudflare Workers の URL）, `PYTHON_VERSION=3.12.12` |
 
 - `PYTHON_VERSION` は patch まで含めて指定する（Render の仕様で `3.12` のような省略形は使えない）
 - `CORS_ORIGINS` の末尾の `/` は読み込み時に取り除くため、付いていても付いていなくてもよい
 - `MIGRATION_DATABASE_URL`・`TEST_DATABASE_URL` は Render に置かない（アプリの起動には不要）
-- `DATABASE_URL` もまだ Render に置かない。API を直接接続に切り替える PR のマージ前に追加する
+- **`DATABASE_URL` がないとアプリは起動せず、デプロイが失敗する**（Render は前の版を動かし続ける）。`/api/health` は DB に接続しないため、パスワードの間違いなどはデプロイの成否に表れない。変更したときは、登録と詳細取得ができることを確かめる
 - Render は Blueprint（`render.yaml`）を使わず、ダッシュボードで上表のとおり設定する
 
 マイグレーションは Render では実行しない。手元の PC から `uv run --env-file .env.production alembic upgrade head` を実行する。
@@ -690,7 +695,7 @@ Supabase のプロジェクトはステージング用と本番用の2つを作�
 | --- | --- |
 | region | Tokyo |
 | マイグレーション | 手元から `uv run --env-file .env.production alembic upgrade head` |
-| `reading_app_api` のパスワード | マイグレーション後に 11.4 の手順で設定し、`DATABASE_URL` にする（手元のみ） |
+| `reading_app_api` のパスワード | マイグレーション後に 11.4 の手順で設定し、`DATABASE_URL` にする（手元と、本番は Render にも） |
 | ユーザー作成 | Authentication → Users → Add user（Auto Confirm User にチェック） |
 | サインアップ無効化 | Authentication → Sign In / Providers → Allow new users to sign up をオフ |
 | JWT 署名鍵 | JWT Keys で非対称鍵（Signing Keys）が有効になっていることを確認 |
@@ -720,7 +725,7 @@ Supabase のプロジェクトはステージング用と本番用の2つを作�
 
 - `alter role ... password '...'` は使わない。パスワードの平文がコマンドの履歴や DB のログに残ることがある。`\password` は入力を表示せず、暗号化した値だけを DB に送る
 - `0005` を `downgrade` するとロールごと消えるため、もう一度 `upgrade` した後にパスワードを設定し直す
-- API はまだこのロールでつながないため、Render に `DATABASE_URL` を置く必要はない。API を直接接続に切り替える PR のマージ前に追加する
+- 本番のパスワードを変えたら、Render の `DATABASE_URL` も更新して再デプロイする。更新するまでは新しい接続を作れず、API が 503 を返すことがある
 
 ## 12. 実装順序
 
@@ -737,4 +742,4 @@ Supabase のプロジェクトはステージング用と本番用の2つを作�
 | 事項 | 確認方法 | 想定どおりでない場合 |
 | --- | --- | --- |
 | 本番の publishable key で Data API に届き、ログインなしでは `items` を読めないか | `check_db.py .env.production` | Project Settings → API Keys と Data API の公開スキーマ（`public`）を見直す |
-| ユーザーのトークン付きで `items` を読み書きできるか | 本番での動作確認（10.4） | `items` への `authenticated` の権限と RLS を見直す |
+| ログインした状態で `items` を読み書きできるか | 本番での動作確認（10.4） | Render の `DATABASE_URL` と、`items` への `authenticated` の権限・RLS を見直す |

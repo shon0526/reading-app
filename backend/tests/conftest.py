@@ -33,7 +33,7 @@ def admin_engine():
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     command.upgrade(cfg, "head")
     for name, logger in logging.root.manager.loggerDict.items():
-        if name.startswith("app.") and isinstance(logger, logging.Logger):
+        if name.startswith(("app.", "sqlalchemy.")) and isinstance(logger, logging.Logger):
             logger.disabled = False
 
     engine = create_engine(url)
