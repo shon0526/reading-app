@@ -8,7 +8,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -17,6 +17,8 @@ from app.config import get_settings
 load_dotenv()
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+os.environ.setdefault("DATABASE_URL", dotenv_values(BACKEND_DIR / ".env.example")["DATABASE_URL"])
+
 USER_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
@@ -24,8 +26,9 @@ USER_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 @pytest.fixture(scope="session")
 def admin_engine():
     url = os.environ["TEST_DATABASE_URL"]
-    if make_url(url).host not in ("127.0.0.1", "localhost"):
-        pytest.exit("TEST_DATABASE_URL はローカルの DB だけを指定できます", returncode=1)
+    for name in ("TEST_DATABASE_URL", "DATABASE_URL"):
+        if make_url(os.environ[name]).host not in ("127.0.0.1", "localhost"):
+            pytest.exit(f"{name} はローカルの DB だけを指定できます", returncode=1)
     os.environ["MIGRATION_DATABASE_URL"] = url
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     command.upgrade(cfg, "head")
@@ -35,6 +38,9 @@ def admin_engine():
 
     engine = create_engine(url)
     with engine.begin() as conn:
+        # psql の \password と同じ処理。平文のパスワードを DB のログに残さない
+        conn.connection.driver_connection.pgconn.change_password(
+            b"reading_app_api", make_url(os.environ["DATABASE_URL"]).password.encode())
         for uid, email in ((USER_A, "a@example.com"), (USER_B, "b@example.com")):
             conn.execute(
                 text(

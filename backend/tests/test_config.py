@@ -1,3 +1,5 @@
+import traceback
+
 import pytest
 from pydantic import ValidationError
 
@@ -25,3 +27,43 @@ def test_settings_load_from_env_without_env_file(monkeypatch, tmp_path):
 def test_rejects_keys_other_than_publishable(key):
     with pytest.raises(ValidationError, match="sb_publishable_"):
         Settings(_env_file=None, supabase_publishable_key=key)
+
+
+def database_url(user, password="s3cret-password", host="db.example.com:5432"):
+    return f"postgresql+psycopg://{user}:{password}@{host}/postgres?sslmode=require"
+
+
+def test_database_url_can_be_empty(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert Settings(_env_file=None).database_url == ""
+
+
+@pytest.mark.parametrize("user", ["reading_app_api", "reading_app_api.abcdefghijklmnopqrst"])
+def test_database_url_accepts_api_role(user):
+    url = database_url(user)
+    assert Settings(_env_file=None, database_url=url).database_url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        database_url("postgres"),
+        database_url("postgres.abcdefghijklmnopqrst"),
+        database_url("reading_app_api2"),
+        database_url("reading_app_api."),
+        database_url(""),
+        database_url("reading_app_api", password="p@s3cret-password"),
+        database_url("reading_app_api", password="p@x:s3cret-password"),
+        "s3cret-password",
+    ],
+)
+def test_rejects_invalid_database_url_without_leaking_it(url):
+    with pytest.raises(ValidationError, match="DATABASE_URL") as e:
+        Settings(_env_file=None, database_url=url)
+    shown = "".join(traceback.format_exception(e.value)) + repr(e.value)
+    assert "s3cret-password" not in shown
+
+
+def test_repr_does_not_contain_database_url():
+    s = Settings(_env_file=None, database_url=database_url("reading_app_api"))
+    assert "s3cret-password" not in repr(s) + str(s)

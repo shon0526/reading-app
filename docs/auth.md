@@ -30,6 +30,7 @@
 | バックエンド（認証） | JWT 検証（`app/auth.py`） | ✅ |
 | バックエンド（Data API） | ユーザーの JWT 付きクライアント（`app/supabase.py`） | ✅ |
 | バックエンド（CORS） | 許可オリジンの制限 | ✅ |
+| バックエンド（DB への直接接続） | `reading_app_api` でつなぐセッション（`app/db.py`） | ✅（まだ API では使っていない） |
 | DB | テーブル権限・RLS | ✅（マイグレーション＋テスト） |
 
 ## 2. フロントエンドの認証
@@ -104,7 +105,16 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 - クライアントは共有しないため、別リクエストにトークンが残らない
 - `SUPABASE_PUBLISHABLE_KEY` が `sb_publishable_` で始まらない（secret key など）場合、設定の読み込みでエラーにする
 
-### 3.3 CORS（`backend/app/main.py`）✅
+### 3.3 DB への直接接続（`backend/app/db.py`）✅（まだ API では使っていない）
+
+設計書 6.2.1 の方針：`user_session(user)` で、`reading_app_api` の接続を 1 トランザクションの間だけそのユーザーとして使う。
+
+- トランザクションの先頭で `authenticated` に切り替え、`request.jwt.claims` に `sub` と `role`、`statement_timeout` に 10 秒を設定する。すべてトランザクション内だけで有効で、接続を使い回しても残らない
+- 正常に終われば commit、例外が出れば rollback する
+- `user_session` を通さずに接続すると、`items` は権限エラーになる（フェイルクローズ）
+- `DATABASE_URL` のユーザーが `reading_app_api`（プーラー経由は `reading_app_api.<プロジェクトID>`）でない場合、設定の読み込みでエラーにする。エラーや `repr` に接続文字列は出さない
+
+### 3.4 CORS（`backend/app/main.py`）✅
 
 - 許可オリジン：環境変数 `CORS_ORIGINS`（カンマ区切り、既定 `http://localhost:5173`）。`*` は使わない
 - 許可メソッド：`GET`, `POST`, `PUT`, `DELETE`
@@ -119,13 +129,13 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `postgres` | マイグレーション（Alembic）・テストデータ準備 | 管理者 | 手元の PC のみ（`MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL`） |
 | `authenticated` | Supabase 標準ロール。RLS の対象 | `items` の `SELECT / INSERT / UPDATE / DELETE` | ユーザーの JWT 付きで Data API を呼んだとき |
 | `anon` | Supabase 標準ロール（未ログイン） | `items` に対する権限をすべて `REVOKE` | publishable key だけで Data API を呼んだとき（何もできない） |
-| `reading_app_api` | バックエンドから DB に直接つなぐためのロール（`0005`） | ログインのみ（`NOINHERIT`・`NOBYPASSRLS`）。`authenticated` への切り替えだけができ、表の権限は直接持たない | まだ使っていない（アプリは Data API 経由のまま） |
+| `reading_app_api` | バックエンドから DB に直接つなぐためのロール（`0005`） | ログインのみ（`NOINHERIT`・`NOBYPASSRLS`）。`authenticated` への切り替えだけができ、表の権限は直接持たない | まだ API では使っていない（アプリは Data API 経由のまま）。`user_session` からだけ使う（3.3） |
 
 - **ユーザーの JWT を付け忘れると `anon` になり、何もできない（フェイルクローズ）**
 - `alembic_version`（Alembic の管理用）は RLS を有効にしてポリシーを作らず、`anon` と `authenticated` の権限も外す（`0003`）
 - `public` に新しく作る表には、`anon` と `authenticated` の権限が自動では付かない（`0003`）。必要な分だけ `grant` する
 - `reading_app_api` は、`authenticated` に切り替えなければ `items` を読み書きできない（フェイルクローズ）
-- `reading_app_api` のパスワードはマイグレーションに書かず、適用後に環境ごとに設定する（設計書 11.4）
+- `reading_app_api` のパスワードはマイグレーションに書かない。ステージング・本番は適用後に手作業で設定し（設計書 11.4）、ローカルはテストが設定する（設計書 9.2）
 - `0005` の `downgrade` では、`reading_app_api` をロールごと削除する
 
 ### 4.2 行レベルセキュリティ（RLS）
@@ -170,6 +180,26 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `test_cannot_insert_with_other_users_user_id` | 他人の `user_id` を指定した登録は 403 |
 | `test_publishable_key_alone_cannot_read_tables` | JWT なし（publishable key だけ）では `items` も `alembic_version` も 401 |
 | `test_forged_token_is_rejected` | 署名を改ざんした JWT は 401 |
+
+`backend/tests/test_db.py`（ローカルの DB に `reading_app_api` で接続）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_only_own_items_are_visible` | 登録した行の `user_id` は本人になり、本人の行だけが見える |
+| `test_items_are_denied_without_user_session` | `user_session` を通さないと `items` は permission denied |
+| `test_user_does_not_remain_on_reused_connection` | 同じ接続を使い回しても、前のロール・ユーザー・`statement_timeout` が残らない（commit 後と rollback 後） |
+| `test_nothing_is_saved_when_exception_is_raised` | 例外が出たら行は保存されない |
+| `test_slow_statement_is_canceled` | `statement_timeout` を超えた SQL は止まる |
+| `test_errors_do_not_contain_bound_values` | SQLAlchemy のエラーに、SQL に渡した値が出ない |
+
+`backend/tests/test_config.py`（`DATABASE_URL` に関するもの）：
+
+| テスト | 確認内容 |
+| --- | --- |
+| `test_database_url_can_be_empty` | 未設定でもエラーにしない |
+| `test_database_url_accepts_api_role` | `reading_app_api` と `reading_app_api.<プロジェクトID>` を受け付ける |
+| `test_rejects_invalid_database_url_without_leaking_it` | `postgres` など別のユーザーや読み取れない値は拒否し、エラーにパスワードを出さない |
+| `test_repr_does_not_contain_database_url` | 設定の `repr` にパスワードが出ない |
 
 ### 4.4 API の認証テスト
 
@@ -234,6 +264,7 @@ items API（`app/routers/items.py`）は登録（POST）と 1 件取得（GET）
 | `SUPABASE_URL` | バックエンド | Data API の呼び出し先・JWKS 取得元 | 公開可 |
 | `SUPABASE_PUBLISHABLE_KEY` | バックエンド | publishable key（`sb_publishable_...` 以外は拒否） | 公開可 |
 | `CORS_ORIGINS` | バックエンド | 許可オリジン | 公開可 |
+| `DATABASE_URL` | ローカルのみ（Render に追加するのは、API を直接接続に切り替える PR のマージ前） | `reading_app_api` の接続文字列（ほかのユーザーは拒否） | **秘匿** |
 | `MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` | ローカルのみ | `postgres` の接続文字列 | **秘匿**（Render に置かない） |
 
 ## 7. 未対応・注意点
